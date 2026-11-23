@@ -116,7 +116,7 @@ def monthly_dashboard_performance(bets: list, entries: list[dict], month: str | 
         if entry.get("status") in {"Pending", "Settled"}
         and _month_key(entry.get("placed_at") or entry.get("created_at")) == period
     ]
-    high_score_accuracy = EntryRepository._recommendation_accuracy(placed_this_month)["high_edgeiq_score"]
+    placed_accuracy = EntryRepository._recommendation_accuracy(placed_this_month)
     wins = sum(bet.result == "Win" for bet in settled_bets) + entry_stats["wins"]
     losses = sum(bet.result == "Loss" for bet in settled_bets) + entry_stats["losses"]
     pushes = sum(bet.result == "Push" for bet in settled_bets) + entry_stats["pushes"]
@@ -140,7 +140,7 @@ def monthly_dashboard_performance(bets: list, entries: list[dict], month: str | 
         "paper": entry_stats.get("paper", {}),
         "recommendation_accuracy": {
             **entry_stats.get("recommendation_accuracy", {}),
-            "high_edgeiq_score": high_score_accuracy,
+            **{key: placed_accuracy[key] for key in ("high_edgeiq_score", "high_score_by_version", "high_score_out_of_scale")},
         },
         "current_streak": timeline["current_streak"],
         "max_drawdown": timeline["max_drawdown"],

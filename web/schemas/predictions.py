@@ -28,6 +28,11 @@ class ParlayChatPayload(BaseModel):
     message: str = "you need a parlay?"
     platform: str = "PrizePicks"
     sport: str = "All Sports"
+    game_keys: list[str] = Field(default_factory=list, max_length=64)
+    standard_only: bool = False
+    locked_picks: list[tuple[str, str, str, float, str, str]] = Field(default_factory=list, max_length=8)
+    replaced_picks: list[tuple[str, str, str, float, str, str]] = Field(default_factory=list, max_length=8)
+    leg_count: int | None = Field(default=None, ge=2, le=8)
 
 
 class CopilotQueryPayload(BaseModel):

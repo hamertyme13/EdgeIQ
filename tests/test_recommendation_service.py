@@ -60,6 +60,25 @@ def test_trending_props_selects_best_scored_line_per_market() -> None:
     assert next(row for row in payload["props"] if row["player"] == "A'ja Wilson")["line"] == 25.5
 
 
+def test_trending_grade_explains_components_without_changing_release_cap() -> None:
+    payload = trending_props_payload(
+        "PrizePicks", "WNBA", 15,
+        fetch_props=lambda *_: [{"player": "Example", "league": "WNBA", "stat": "Points",
+                                "game": "A@B", "platform": "PrizePicks", "line": 20.5}],
+        analyze_prop=lambda _: {"confidence": 99, "data_quality": {"score": 100},
+                                "hit_rate": {"sample_size": 20}, "forecast_paid_eligible": False},
+        end_to_end_eligibility=lambda _: {"eligible": True},
+    )
+    prop = payload["props"][0]
+    assert prop["grade_components"] == {
+        "model_confidence": 44.6, "data_quality": 30.0, "history": 12.0,
+        "forecast_evidence": 3.2, "market_activity": 0.0,
+    }
+    assert prop["grade_capped"] is True
+    assert prop["grade_score"] == 69.9
+    assert prop["grade"] == "C"
+
+
 def test_trending_props_keeps_only_best_stat_for_player() -> None:
     offers = [
         {"player": "Veronica Burton", "league": "WNBA", "stat": stat,

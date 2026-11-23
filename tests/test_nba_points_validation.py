@@ -1,6 +1,50 @@
 from datetime import UTC, datetime, timedelta
 
-from analytics.nba_points_validation import evaluate_nba_points_predictions
+from analytics.nba_points_validation import evaluate_nba_points_predictions, nba_points_release_gate
+
+
+def test_nba_points_release_gate_stays_research_only_without_probability_and_payout_evidence():
+    gate = nba_points_release_gate([{
+        "model_version": "nba-points-board/edgeiq-opportunity-aware-distribution-v2.4.3",
+        "last_game": "2026-11-13",
+        "chronological_board_holdout": {
+            "status": "exploratory_holdout", "later_samples": 40,
+            "shadow_uncertainty": {"minutes": {
+                "line": {"date_block_interval_95": [0.1, 0.5]},
+                "projection": {"date_block_interval_95": [0.1, 0.4]},
+                "recent_5_mean": {"date_block_interval_95": [0.1, 0.4]},
+            }},
+        },
+    }])
+    assert gate["status"] == "research_only"
+    assert len(gate["blockers"]) == 2
+    assert "probabilities" in gate["blockers"][0]
+    assert "payout" in gate["blockers"][1]
+
+
+def test_nba_points_release_gate_requires_later_games_and_baselines():
+    gate = nba_points_release_gate([{
+        "model_version": "nba-points-board/edgeiq-opportunity-aware-distribution-v2.4.3",
+        "last_game": "2026-11-13",
+        "chronological_board_holdout": {"status": "exploratory_holdout", "later_samples": 26,
+            "shadow_uncertainty": {"minutes": {"line": {"date_block_interval_95": [-0.2, 0.5]}}}},
+    }])
+    assert len(gate["blockers"]) == 4
+    assert "26/30" in gate["blockers"][0]
+    assert "recent-five" in gate["blockers"][1]
+
+
+def test_nba_points_release_gate_does_not_pass_error_check_without_recent_five():
+    comparison = {"date_block_interval_95": [0.1, 0.5]}
+    gate = nba_points_release_gate([{
+        "model_version": "nba-points-board/opportunity-aware-distribution",
+        "chronological_board_holdout": {
+            "status": "exploratory_holdout", "later_samples": 40,
+            "shadow_uncertainty": {"minutes": {"line": comparison, "projection": comparison}},
+        },
+    }])
+    assert "recent-five" in gate["blockers"][0]
+    assert gate["status"] == "research_only"
 from web.routers.players import nba_points_validation
 
 
@@ -497,6 +541,10 @@ def test_chronological_holdout_uses_later_board_games_only():
             row["feature_snapshot"]["features"]["nba_points_history_provenance"] = {"status": "verified"}
             if day >= 7:
                 row["projection"] = 24
+                row["feature_snapshot"]["features"]["matchup_projection_shadow"] = {
+                    "model_version": "head-to-head-shrinkage-shadow-v1",
+                    "base_projection": 24, "adjusted_projection": 26, "applied_to_projection": False,
+                }
                 row["feature_snapshot"]["features"]["nba_points_minutes_shadow"] = {
                     "model_version": "nba-points-verified-minutes-shadow-v1",
                     "shadow_only": True, "status": "shadow_evaluation", "sample_size": 7,
@@ -508,6 +556,7 @@ def test_chronological_holdout_uses_later_board_games_only():
                     "expected_points": 28,
                 }
             rows.append(row)
+    rows[0]["settled_at"] = datetime(2026, 10, 9, tzinfo=UTC)
     placed = _row("placed-outlier", actual=0, projection=90)
     placed["feature_snapshot"]["features"]["season_end"] = "2026-10-21"
     placed["result"] = "Loss"
@@ -519,7 +568,13 @@ def test_chronological_holdout_uses_later_board_games_only():
     assert holdout["cutoff_game_date"] == "2026-10-08"
     assert holdout["earlier_samples"] == 28
     assert holdout["later_samples"] == 12
+    assert holdout["probability_benchmarks"] == {
+        "samples": 12, "forecast_brier": 0.09, "coin_flip_brier": 0.25,
+        "earlier_sample_count": 27, "earlier_hit_rate": 100.0, "earlier_hit_rate_brier": 0.0,
+    }
     assert holdout["forecast"]["mae"] == 3
+    assert holdout["matchup_shadow_vs_base"]["samples"] == 12
+    assert holdout["matchup_shadow_vs_base"]["candidate_mae"] is None
     assert holdout["paired_minutes"]["samples"] == 12
     assert holdout["paired_minutes"]["minutes_shadow"]["mae"] == 0
     assert holdout["paired_shot_volume"]["samples"] == 12

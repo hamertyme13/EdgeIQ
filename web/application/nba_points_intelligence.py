@@ -27,7 +27,7 @@ def verified_opponent_injury_context(
     opponent: str, game_time: object, reports: list[dict], *, now: datetime | None = None,
 ) -> dict:
     """Show timely official opponent reports without inferring a lineup effect."""
-    result = {"status": "unavailable", "reports": [], "retrieved_at": None,
+    result: dict = {"status": "unavailable", "reports": [], "retrieved_at": None,
               "note": "Verified current opponent injury reports are unavailable; lineup health is not confirmed."}
     if not opponent or not game_time:
         return result

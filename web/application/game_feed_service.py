@@ -1,17 +1,38 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import date
 
+from data.providers.statshawk import _TEAM_NAMES
 from repository.repositories.entry_repository import EntryRepository
+from services.game_intelligence import _game_on_day
 from utils.entity_normalization import canonical_matchup_key, canonical_person_key
 
 
 def game_group_key(sport: str, game: str) -> str:
     """Group provider matchup labels without crossing league-specific aliases."""
     aliases = dict(EntryRepository.TEAM_ALIASES)
+    aliases.update({canonical_matchup_key(name): code for name, code in _TEAM_NAMES.get(sport.upper(), {}).items()})
     if sport.upper() == "NFL":
         aliases["LA"] = "LAR"
     return canonical_matchup_key(game, aliases)
+
+
+def matchup_offers(rows: list[dict], sport: str, game: str, day: date) -> list[dict]:
+    key = game_group_key(sport, game)
+    offers: dict[tuple, dict] = {}
+    for row in rows:
+        if (str(row.get("sport") or row.get("league") or "").upper() != sport
+                or not _game_on_day(row.get("game_time"), day)
+                or "@" not in key or game_group_key(sport, row.get("game") or "") != key):
+            continue
+        player = canonical_person_key(row.get("player"))
+        if player and row.get("stat") and row.get("line") is not None:
+            identity = (player, row["stat"], row.get("platform"), row["line"])
+            offers.setdefault(identity, {field: row.get(field) for field in (
+                "player", "stat", "line", "platform", "team", "game",
+            )} | {"sport": sport})
+    return list(offers.values())
 
 
 def trending_games_payload(

@@ -20,10 +20,11 @@ from sqlalchemy.exc import IntegrityError
 from analytics.grouped_validation import grouped_rolling_validation
 from analytics.model_registry import PRODUCT_MODEL_VERSION
 from analytics.prediction_evidence import independent_market_key
+from analytics.workload_shadow_report import SHADOW_FINAL_WAIT, WORKLOAD_FINAL_SOURCES
 from repository.database import SessionLocal, initialize_database
 from repository.models.recommendation_snapshot_model import RecommendationSnapshotModel
 from repository.models.shadow_prediction_model import ShadowPredictionModel
-from repository.repositories.final_stats_repository import FinalStatsRepository
+from repository.repositories.final_stats_repository import FinalStatsRepository, _game_key, _prop_game_date
 from repository.repositories.leg_recommendation_snapshot_repository import LegRecommendationSnapshotRepository
 from repository.repositories.provider_offer_snapshot_repository import ProviderOfferSnapshotRepository
 from repository.repositories.settings_repository import SettingsRepository
@@ -269,13 +270,16 @@ class ModelRehabilitationRepository:
             )
             batch_size = max(1, min(limit, 2000))
             deferred_future = 0
-            if model_version_prefix == "nba-points-board/":
+            workload_only = model_version_prefix.startswith("workload-stat-board/")
+            if model_version_prefix == "nba-points-board/" or workload_only:
                 # Read only identifiers and times while searching past future games.
                 candidates = ordered.with_entities(
                     ShadowPredictionModel.id, ShadowPredictionModel.game_time,
                 ).limit(20_000).all()
                 due_ids = []
                 for row_id, game_time in candidates:
+                    if workload_only and not _prop_game_date({"game_time": game_time}):
+                        continue
                     if _past_game_completion_window(game_time):
                         due_ids.append(row_id)
                         if len(due_ids) >= batch_size:
@@ -313,6 +317,15 @@ class ModelRehabilitationRepository:
                     row.last_settlement_error = "Verified final stat is not available yet."
                     continue
                 source = str(match.get("source") or "").strip()
+                if row.model_version.startswith("workload-stat-board/") and not (
+                    source.lower() in WORKLOAD_FINAL_SOURCES
+                    and canonical_person_key(match.get("player")) == canonical_person_key(row.player)
+                    and _game_key(match.get("game")) == _game_key(row.game)
+                    and str(match.get("game_date") or "") == _prop_game_date({"game_time": row.game_time})
+                ):
+                    pending += 1
+                    row.last_settlement_error = "An exact player, matchup, and game-date final from a verified source is required."
+                    continue
                 if source.lower() in VERIFIED_SOURCES_EXCLUDED:
                     failed += 1
                     row.last_settlement_error = "Final stat source is not eligible as verified evidence."
@@ -336,7 +349,10 @@ class ModelRehabilitationRepository:
             "deferred_future": deferred_future,
             "attempted": settled + pending + failed + excluded,
         }
-        status_key = "nba_points_shadow_settlement_status" if model_version_prefix else "shadow_settlement_status"
+        if model_version_prefix.startswith("workload-stat-board/"):
+            status_key = f"workload_shadow_settlement_{model_version_prefix.split('/')[1]}"
+        else:
+            status_key = "nba_points_shadow_settlement_status" if model_version_prefix else "shadow_settlement_status"
         SettingsRepository.set(status_key, json.dumps({**result, "ran_at": utc_now().isoformat()}))
         return result
 
@@ -596,7 +612,7 @@ def _past_game_completion_window(value: object) -> bool:
         game_time = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
         if game_time.tzinfo is None:
             game_time = game_time.replace(tzinfo=UTC)
-        return datetime.now(UTC) >= game_time.astimezone(UTC) + timedelta(hours=4)
+        return datetime.now(UTC) >= game_time.astimezone(UTC) + SHADOW_FINAL_WAIT
     except (TypeError, ValueError):
         return True
 

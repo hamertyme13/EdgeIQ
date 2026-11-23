@@ -2,14 +2,48 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 from repository.repositories.leg_recommendation_snapshot_repository import LegRecommendationSnapshotRepository
 from repository.repositories.provider_offer_snapshot_repository import ProviderOfferSnapshotRepository
 from services.offer_snapshot import canonical_offer, evidence_status
-from utils.entity_normalization import canonical_person_key
+from utils.entity_normalization import canonical_matchup_key, canonical_person_key
 from utils.platforms import canonical_platform
 from utils.stat_normalization import canonical_stat_label
 from web.schemas.entries import EntryPayload
+
+
+def lock_entry_settlement_offers(
+    payload: EntryPayload,
+    *,
+    resolve: Callable = ProviderOfferSnapshotRepository.resolve_settlement_offer,
+) -> list[int]:
+    """Bind saved legs to the archive without treating old terms as live evidence."""
+    unconfirmed = []
+    now = datetime.now(UTC)
+    for index, prop in enumerate(payload.props, start=1):
+        if canonical_stat_label(prop.stat) == "Game Winner":
+            continue
+        offer = canonical_offer({**prop.model_dump(), "platform": canonical_platform(payload.platform)})
+        match = resolve(offer, prop.direction or "Over", now) if offer and prop.direction else None
+        if not match or offer is None:
+            unconfirmed.append(index)
+            continue
+        game_parts = canonical_matchup_key(match["game"]).split("@")
+        team = match["team"] or prop.team
+        if not team or canonical_matchup_key(team) not in game_parts:
+            unconfirmed.append(index)
+            continue
+        if prop.offer_snapshot_id:
+            # Preserve immutable recommendation links already validated by the caller.
+            if offer["game_start"] != match["game_time"] or canonical_matchup_key(prop.game) != canonical_matchup_key(match["game"]):
+                unconfirmed.append(index)
+                continue
+            prop.team = team
+        else:
+            for field, value in {**match, "team": team}.items():
+                setattr(prop, field, value)
+    return unconfirmed
 
 
 def validate_entry_evidence(

@@ -7,11 +7,12 @@ from sqlalchemy.orm import sessionmaker
 
 import repository.database as database
 from repository.database import Base
+from repository.models.board_offer_observation_model import BoardOfferObservationModel
 from repository.models.provider_offer_snapshot_model import ProviderOfferSnapshotModel
 from repository.repositories.leg_recommendation_snapshot_repository import LegRecommendationSnapshotRepository
 from repository.repositories.provider_offer_snapshot_repository import ProviderOfferSnapshotRepository
 from services.offer_snapshot import evidence_status, offer_fingerprint
-from web.application.entry_evidence_validation import validate_entry_evidence
+from web.application.entry_evidence_validation import lock_entry_settlement_offers, validate_entry_evidence
 from web.schemas.entries import EntryPayload
 
 
@@ -44,6 +45,31 @@ def test_fingerprint_normalizes_identity_but_changes_when_line_changes():
     assert offer_fingerprint(first) == offer_fingerprint({key: value for key, value in first.items() if key != "player"} | {"player_name": "Azura Stevens"})
     assert offer_fingerprint(first) == offer_fingerprint({key: value for key, value in first.items() if key != "game_time"} | {"scheduled_start": first["game_time"]})
     assert offer_fingerprint(first) != offer_fingerprint({**first, "line": 19.5})
+
+
+def test_settlement_lock_corrects_wrong_team_from_exact_archived_offer(tmp_path, monkeypatch):
+    _isolated(tmp_path, monkeypatch)
+    row = _offer(player="Ivica Zubac", sport="NBA", stat="Rebounds", line=10.5, game="IND @ PHI")
+    stored = ProviderOfferSnapshotRepository.capture_many([row])[0]
+    with database.SessionLocal() as session:
+        session.add(BoardOfferObservationModel(
+            observation_key="observation", market_key="market", offer_key="offer", provider="PrizePicks",
+            provider_offer_id="offer-1", provider_player_id="player-1", normalized_player_key="ivicazubac",
+            player="Ivica Zubac", team="IND", sport="NBA", stat="Rebounds", direction="Over", line=10.5,
+        ))
+        session.commit()
+    payload = EntryPayload(props=[{
+        "player": "Ivica Zubac", "sport": "NBA", "stat": "Rebounds", "line": 10.5,
+        "direction": "Over", "team": "PHX", "provider_player_id": "player-1", "provider_offer_id": "offer-1",
+    }])
+    assert lock_entry_settlement_offers(payload) == []
+    prop = payload.props[0]
+    assert (prop.team, prop.game, prop.offer_snapshot_id, prop.provider_event_id) == (
+        "IND", "IND @ PHI", stored["offer_snapshot_id"], "event-1",
+    )
+    mismatch = payload.model_copy(deep=True)
+    mismatch.props[0].line = 11.5
+    assert lock_entry_settlement_offers(mismatch) == [1]
 
 
 def test_snapshot_keeps_terms_immutable_and_refreshes_observation(tmp_path, monkeypatch):

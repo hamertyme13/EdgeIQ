@@ -6,6 +6,42 @@
     "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
   })[character]);
   const percent = (value) => `${(Number(value || 0) * 100).toFixed(1)}%`;
+  let activeLoad = 0;
+
+  function sameGame(prediction, scheduled) {
+    const aliases = { laclippers: "losangelesclippers", lalakers: "losangeleslakers", nyknicks: "newyorkknicks" };
+    const teams = (row) => [row.away_team, row.home_team]
+      .map((team) => {
+        const key = String(team || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        return aliases[key] || key;
+      })
+      .sort().join("|");
+    if (!prediction?.away_team || !prediction?.home_team || !scheduled?.away_team || !scheduled?.home_team) return false;
+    if (teams(prediction) !== teams(scheduled)) return false;
+    const predictedStart = Date.parse(prediction.game_start || prediction.game_time || "");
+    const scheduledStart = Date.parse(scheduled.game_time || "");
+    return !Number.isFinite(predictedStart) || !Number.isFinite(scheduledStart)
+      || Math.abs(predictedStart - scheduledStart) <= 2 * 60 * 60 * 1000;
+  }
+
+  function selectSportFromBriefing(briefing) {
+    const select = byId("game-intelligence-sport");
+    if (!select || select.dataset.userSelected === "true") return;
+    const choices = new Set([...select.options].map((option) => option.value));
+    const gameCounts = new Map();
+    for (const game of briefing?.games_today || []) {
+      const sport = String(game.sport || "").toUpperCase();
+      if (choices.has(sport)) gameCounts.set(sport, (gameCounts.get(sport) || 0) + 1);
+    }
+    const activeGameSport = [...gameCounts].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const slateSport = [...(briefing?.summary?.slate || [])]
+      .filter((row) => choices.has(row.sport) && Number(row.games || 0) > 0)
+      .sort((a, b) => Number(b.games || 0) - Number(a.games || 0))[0]?.sport;
+    const todaySport = byId("today-sport")?.value;
+    const month = new Date().getMonth();
+    const seasonalDefault = month >= 9 || month <= 3 ? "NBA" : "MLB";
+    select.value = (choices.has(todaySport) ? todaySport : "") || activeGameSport || slateSport || seasonalDefault;
+  }
 
   async function request(path, options = {}) {
     if (window.EdgeIQApi?.api) return window.EdgeIQApi.api(path, options);
@@ -14,19 +50,49 @@
     return response.json();
   }
 
-  async function waitForJob(job) {
+  async function waitForJob(job, isCurrent = () => true) {
     let current = job;
     const deadline = Date.now() + 145000;
     for (let attempt = 0; attempt < 145 && Date.now() < deadline && ["queued", "running", "canceling"].includes(current.status); attempt += 1) {
       const status = byId("game-intelligence-status");
-      if (status) status.textContent = `${current.phase || "Refreshing games..."} ${Number(current.progress || 0)}%`;
+      if (status && isCurrent()) status.textContent = `${current.phase || "Refreshing games..."} ${Number(current.progress || 0)}%`;
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
       current = await request(`/api/jobs/${encodeURIComponent(current.job_id)}`, { timeoutMs: 5000 });
+      if (!isCurrent()) return current;
     }
     if (current.status === "failed") throw new Error(current.error || "Game predictions could not be refreshed.");
     if (current.status === "canceled") throw new Error("The game refresh was canceled.");
     if (current.status !== "complete") throw new Error("Game predictions are still refreshing in the background. Check Games again shortly.");
     return current;
+  }
+
+  function startLabel(value) {
+    const date = new Date(value || "");
+    return Number.isNaN(date.getTime()) ? "Start time unavailable" :
+      new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(date);
+  }
+
+  function metric(value, format = (number) => number.toFixed(1)) {
+    return value == null || value === "" || !Number.isFinite(Number(value)) ? "Unavailable" : format(Number(value));
+  }
+
+  function researchButton(sport, game) {
+    return sport && game ? `<button class="secondary game-to-props" type="button" data-game-to-props data-sport="${escape(sport)}" data-game="${escape(game)}">Open Prop Research</button>` : "";
+  }
+
+  function teamContext(features, away, home) {
+    const rows = [["Recent games", "recent_sample_size", String], ["Recent win rate", "recent_win_rate", percent],
+      ["Points scored per game", "offensive_performance"], ["Points allowed per game", "defensive_performance"],
+      ["Average scoring margin", "scoring_differential"], ["Estimated pace", "estimated_pace"], ["Rest days", "rest_days", String]];
+    const injuries = features?.injuries;
+    const reports = injuries?.verified && Array.isArray(injuries.reports) ? injuries.reports : [];
+    return `<details><summary>Team form and availability</summary>
+      ${features?.away?.recent_sample_size || features?.home?.recent_sample_size
+        ? `<dl class="game-team-context">${rows.map(([label, key, format]) => `<div><dt>${label}</dt><dd>${away}: <strong>${metric(features.away?.[key], format)}</strong><br>${home}: <strong>${metric(features.home?.[key], format)}</strong></dd></div>`).join("")}</dl>`
+        : '<p>Recent team form is unavailable in this snapshot.</p>'}
+      ${reports.length ? `<p>Verified injury reports · ESPN</p><ul>${reports.map((report) => `<li>${escape(report.player)} · ${escape(report.team)} · ${escape(report.status)}<br><small>Captured ${escape(report.captured_at)}</small></li>`).join("")}</ul>`
+        : '<p>No verified injury reports in this snapshot. That does not establish player availability.</p>'}
+    </details>`;
   }
 
   function predictionCard(row) {
@@ -36,24 +102,30 @@
     const home = escape(prediction.home_team || "Home");
     const away = escape(prediction.away_team || "Away");
     const evidence = prediction.evidence || {};
+    const books = evidence.market_snapshot?.bookmakers?.length || 0;
+    const marketSpread = metric(evidence.market_home_margin, (margin) => margin === 0 ? "Pick'em" :
+      `${margin > 0 ? home : away} −${Math.abs(margin).toFixed(1)}`);
     return `<article class="game-intelligence-card">
-      <div class="suggestion-top"><div><span class="pill">${escape(prediction.sport)}</span><h3>${away} vs ${home}</h3></div><span class="data-badge">${shadowOnly ? "Research only · shadow model" : `${escape(prediction.data_quality)} data`}</span></div>
-      <div class="game-win-bars" aria-label="Win probabilities"><div><span>${away}</span><strong>${percent(prediction.away_win_probability)}</strong></div><div><span>${home}</span><strong>${percent(prediction.home_win_probability)}</strong></div></div>
+      <div class="suggestion-top"><div><span class="pill">${escape(prediction.sport)}</span><h3>${away} vs ${home}</h3></div><span class="game-evidence-badge${shadowOnly ? " game-evidence-research" : ""}">${shadowOnly ? "Research only · shadow model" : `${escape(prediction.data_quality)} data`}</span></div>
+      <p class="subtle">${escape(startLabel(prediction.game_start))} · ${books ? `${books} paired books` : "No paired moneyline evidence"}</p>
+      ${books || shadowOnly ? `<div class="game-win-bars" aria-label="Win probabilities"><div><span>${away}</span><strong>${metric(prediction.away_win_probability, percent)}</strong></div><div><span>${home}</span><strong>${metric(prediction.home_win_probability, percent)}</strong></div></div>` : ""}
       <div class="game-intelligence-metrics">
-        <span><small>Projected Score</small><strong>${Number(prediction.expected_away_points).toFixed(1)} – ${Number(prediction.expected_home_points).toFixed(1)}</strong></span>
+        <span><small>${evidence.market_total == null ? "Illustrative score · no market total" : "Projected score · away / home"}</small><strong>${metric(prediction.expected_away_points)} – ${metric(prediction.expected_home_points)}</strong></span>
         <span><small>Expected Margin</small><strong>${prediction.expected_margin >= 0 ? home : away} ${Math.abs(Number(prediction.expected_margin)).toFixed(1)}</strong></span>
-        <span><small>Expected Total</small><strong>${Number(prediction.expected_total).toFixed(1)}</strong></span>
+        <span><small>Market Total</small><strong>${metric(evidence.market_total)}</strong></span>
         <span><small>Blowout Risk</small><strong>${percent(prediction.blowout_probability)}</strong></span>
         <span><small>Game Script</small><strong>${escape(String(prediction.game_script || "neutral").replaceAll("_", " "))}</strong></span>
-        <span><small>Model</small><strong>${escape(prediction.model_version)}</strong></span>
+        <span><small>Market Spread</small><strong>${marketSpread}</strong></span>
       </div>
       <details data-game-evidence><summary>Why this prediction?</summary><ul>
-        <li>Moneyline: no-vig market baseline from ${Number(evidence.market_snapshot?.bookmakers?.length || 0)} paired books.</li>
-        <li>Spread and total: ${evidence.market_home_margin == null ? "not available" : "captured"}; ${evidence.market_total == null ? "not available" : "captured"}.</li>
+        <li>Model: ${escape(prediction.model_version || "Unknown")}</li>
+        <li>Snapshot captured: ${escape(prediction.generated_at || "Unavailable")}</li>
+        <li>Spread and total are saved market snapshots, not live prices.</li>
         <li>Challenger: ${row.comparison ? `${(Number(row.comparison.home_probability_delta || 0) * 100).toFixed(1)} point home-probability residual` : challenger ? "saved without a paired market champion; comparison unavailable" : "not generated in this saved row"}.</li>
         <li>Game context adjusts opportunity assumptions only. It does not directly increase prop confidence.</li>
       </ul></details>
-      <button class="secondary game-to-props" type="button" data-game-to-props data-sport="${escape(prediction.sport)}" data-game="${escape(prediction.game)}">Research Props</button>
+      ${teamContext(evidence.team_features, away, home)}
+      ${researchButton(prediction.sport, prediction.game)}
     </article>`;
   }
 
@@ -63,14 +135,12 @@
   }
 
   function scheduleCard(row) {
-    const start = row.game_time ? new Date(row.game_time) : null;
-    const time = start && !Number.isNaN(start.getTime())
-      ? start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" })
-      : "Start time unavailable";
+    const time = startLabel(row.game_time);
     return `<article class="game-intelligence-card">
-      <div class="suggestion-top"><h3>${escape(row.away_team && row.home_team ? `${row.away_team} vs ${row.home_team}` : row.game || "Matchup unavailable")}</h3><span class="data-badge">Schedule only</span></div>
+      <div class="suggestion-top"><h3>${escape(row.away_team && row.home_team ? `${row.away_team} vs ${row.home_team}` : row.game || "Matchup unavailable")}</h3><span class="game-evidence-badge">Schedule only</span></div>
       <p class="subtle">${escape(time)} · ESPN schedule</p>
       <p class="subtle">No verified market line is available for a game prediction yet.</p>
+      ${researchButton(row.sport, row.game)}
     </article>`;
   }
 
@@ -93,21 +163,49 @@
   }
 
   async function load(refresh = false) {
-    const sport = byId("game-intelligence-sport")?.value || "WNBA";
+    const loadId = ++activeLoad;
+    const select = byId("game-intelligence-sport");
+    let sport = select?.value || "WNBA";
     const status = byId("game-intelligence-status");
     const list = byId("game-intelligence-list");
+    const refreshButton = byId("refresh-game-intelligence");
     if (!status || !list) return;
+    if (refreshButton) refreshButton.disabled = true;
     status.textContent = refresh ? "Refreshing game evidence and predictions..." : "Loading saved game predictions...";
     list.innerHTML = '<div class="loading-skeleton"></div><div class="loading-skeleton"></div>';
     try {
       if (refresh) {
         const job = await request(`/api/game-intelligence/refresh?sport=${encodeURIComponent(sport)}`, { method: "POST" });
-        await waitForJob(job);
+        await waitForJob(job, () => loadId === activeLoad);
+        if (loadId !== activeLoad) return;
       }
-      const data = await request(`/api/game-intelligence/slate?sport=${encodeURIComponent(sport)}`);
+      const readSlate = (league) => request(`/api/game-intelligence/slate?sport=${encodeURIComponent(league)}`, { timeoutMs: 5000 });
+      const hasGames = (slate) => Boolean(slate?.games?.length || slate?.schedule?.length);
+      let data = await readSlate(sport);
+      if (loadId !== activeLoad) return;
+      const todaySport = byId("today-sport")?.value;
+      const explicitTodaySport = [...(select?.options || [])].some((option) => option.value === todaySport);
+      if (!refresh && select && select.dataset.userSelected !== "true" && !explicitTodaySport && !hasGames(data)) {
+        status.textContent = "Checking other sports for games today...";
+        const alternatives = [...select.options].map((option) => option.value).filter((league) => league !== sport);
+        const slates = await Promise.all(alternatives.map((league) => readSlate(league).catch(() => null)));
+        if (loadId !== activeLoad) return;
+        const available = slates.findIndex(hasGames);
+        if (available >= 0) {
+          select.value = sport = alternatives[available];
+          data = slates[available];
+        }
+      }
+      if (loadId !== activeLoad) return;
       const predictions = data.games || [];
-      const schedule = data.schedule || [];
-      list.innerHTML = predictions.map(predictionCard).join("") + schedule.map(scheduleCard).join("") || (
+      const schedule = (data.schedule || []).filter((game) => !predictions.some((row) =>
+        sameGame(row.champion || row.primary || row.challenger || row, game)));
+      const cards = [
+        ...predictions.map((row) => ({ start: (row.champion || row.primary || row).game_start, html: predictionCard(row) })),
+        ...schedule.map((row) => ({ start: row.game_time, html: scheduleCard(row) })),
+      ];
+      const timeKey = (card) => Date.parse(card.start || "") || Number.MAX_SAFE_INTEGER;
+      list.innerHTML = cards.sort((a, b) => timeKey(a) - timeKey(b)).map((card) => card.html).join("") || (
         data.schedule_status === "unavailable"
           ? '<div class="empty-state"><strong>Today\'s schedule is unavailable.</strong><p>EdgeIQ could not confirm games or market lines for this sport. Try again shortly.</p></div>'
           : '<div class="empty-state"><strong>No games confirmed for this sport today.</strong><p>Choose another sport or check again when schedules update.</p></div>'
@@ -120,14 +218,20 @@
           : `${sport} schedule checked for ${data.game_day || "today"}.`;
       window.trackProductEvent?.("game_prediction_viewed", "game_prediction", sport, { count: predictions.length });
     } catch (error) {
+      if (loadId !== activeLoad) return;
       list.innerHTML = `<div class="empty-state"><strong>Game predictions are temporarily unavailable.</strong><p>${escape(error.message)}</p></div>`;
       status.textContent = "Game Intelligence needs attention.";
+    } finally {
+      if (loadId === activeLoad && refreshButton) refreshButton.disabled = false;
     }
   }
 
   document.addEventListener("DOMContentLoaded", () => {
     byId("refresh-game-intelligence")?.addEventListener("click", () => load(true));
-    byId("game-intelligence-sport")?.addEventListener("change", () => load(false));
+    byId("game-intelligence-sport")?.addEventListener("change", (event) => {
+      event.target.dataset.userSelected = "true";
+      load(false);
+    });
     document.addEventListener("click", (event) => {
       const button = event.target?.closest?.("[data-game-to-props]");
       if (!button) return;
@@ -142,5 +246,5 @@
     }, true);
   });
 
-  window.EdgeIQGames = { load, propContextMarkup };
+  window.EdgeIQGames = { load, propContextMarkup, selectSportFromBriefing };
 })();

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from threading import Lock
@@ -52,6 +53,8 @@ def suggest_entries(
     candidate_cache: dict[tuple[int, str], list[Prop]] | None = None,
     direction_filter: str = "Both",
     candidate_pool_limit: int | None = None,
+    locked_picks: tuple = (),
+    replaced_picks: tuple = (),
 ) -> list[SuggestedEntry]:
     if leg_count < 2:
         raise ValueError("Suggested entries need at least two legs.")
@@ -61,6 +64,13 @@ def suggest_entries(
         sport,
         limit=candidate_pool_limit or (max(32, leg_count * 4) if direction_filter in {"Over", "Under"} else max(8, leg_count * 2)),
     )
+    if locked_picks:
+        locked_markets = {(key[0], key[3]) for key in locked_picks}
+        included = {id(raw) for raw in recommendation_props}
+        recommendation_props += [
+            raw for raw in raw_props if id(raw) not in included and _recommendation_offer_allowed(raw, platform)
+            and (canonical_person_key(raw.get("player")), raw.get("line")) in locked_markets
+        ]
     candidates = []
     eligible_props = []
     for prop in recommendation_props:
@@ -89,12 +99,22 @@ def suggest_entries(
 
     if direction_filter in {"Over", "Under"}:
         candidates = [prop for prop in candidates if prop.direction == direction_filter]
+    available = {revision_pick_key(prop): prop for prop in candidates} if locked_picks else {}
+    if len(locked_picks) > leg_count or any(key not in available for key in locked_picks):
+        return []
+    locked = tuple(available[key] for key in locked_picks)
+    if _has_duplicate_players(locked):
+        return []
+    locked_players = {canonical_person_key(prop.player.name) for prop in locked}
+    if locked or replaced_picks:
+        candidates = [prop for prop in candidates if canonical_person_key(prop.player.name) not in locked_players
+                      and revision_pick_key(prop) not in replaced_picks]
     candidates.sort(key=_candidate_sort_key, reverse=True)
     candidates = _top_markets_per_player(candidates, per_player=1, limit=48)
     adjusted_candidates: dict[int, Prop] = {}
     if apply_feedback:
         feedback_entries = settled_feedback_entries()
-        for prop in candidates:
+        for prop in (*locked, *candidates):
             adjustment = feedback_adjustment(prop.confidence, prop, feedback_entries)
             adjusted_candidates[id(prop)] = replace(
                 prop,
@@ -102,28 +122,52 @@ def suggest_entries(
                 confidence=max(0.0, min(100.0, prop.confidence + adjustment)),
             )
 
-    scored: list[tuple[float, Entry, list[str]]] = []
-    for props in _beam_combinations(candidates, leg_count):
+    scored_combinations: set[tuple[int, ...]] = set()
+
+    def score_combination(replacements):
+        key = tuple(id(prop) for prop in replacements)
+        if key in scored_combinations:
+            return None
+        scored_combinations.add(key)
+        props = (*locked, *replacements)
         if _has_duplicate_players(props):
-            continue
+            return None
         raw_entry = Entry(platform=platform, props=list(props))
         warnings = detect_correlations(raw_entry)
         if exclude_correlated and warnings:
-            continue
+            return None
         if max_same_team is not None and _max_team_count(raw_entry) > max_same_team:
-            continue
+            return None
         if raw_entry.average_confidence < min_confidence or raw_entry.average_edge < min_edge:
-            continue
+            return None
         entry = Entry(
             platform=platform,
             props=[adjusted_candidates[id(prop)] for prop in props],
         ) if apply_feedback else raw_entry
-        score = _score_entry(entry, warnings)
-        scored.append((score, entry, warnings))
+        return _score_entry(entry, warnings), entry, warnings
+
+    remaining_legs = leg_count - len(locked)
+    scored = [row for picks in _beam_combinations(candidates, remaining_legs)
+              if (row := score_combination(picks)) is not None]
+
+    def discover(usage: dict[str, int]):
+        candidate_costs = {
+            id(prop): usage.get(canonical_person_key(prop.player.name), 0)
+            for prop in candidates
+        }
+        if not remaining_legs or len(set(candidate_costs.values())) < 2:
+            return []
+        return [
+            row for picks in _beam_combinations(candidates, remaining_legs, beam_width=96, exposure_costs=candidate_costs)
+            if (row := score_combination(picks)) is not None
+        ]
 
     scored.sort(key=lambda item: item[0], reverse=True)
     selected_rows = (
-        _diversified_scored_entries(scored, limit, avoid_prop_keys or set())
+        _diversified_scored_entries(
+            scored, limit, avoid_prop_keys or set(),
+            quality_band=24.0 if limit > 1 else 12.0, discover=discover,
+        )
         if diversify
         else scored[:limit]
     )
@@ -145,6 +189,11 @@ def suggest_entries(
     return suggestions
 
 
+def revision_pick_key(prop: Prop) -> tuple:
+    return (canonical_person_key(prop.player.name), prop.stat.value, prop.direction, float(prop.line),
+            prop.game_time, prop.provider_offer_id)
+
+
 def prop_exposure_key(prop: Prop) -> str:
     player = canonical_person_key(prop.player.name)
     stat = str(prop.stat.value or "").strip().lower().replace(",", "")
@@ -157,13 +206,21 @@ def _diversified_scored_entries(
     limit: int,
     avoid_prop_keys: set[str],
     quality_band: float = 12.0,
+    discover: Callable[[dict[str, int]], list[tuple[float, Entry, list[str]]]] | None = None,
 ) -> list[tuple[float, Entry, list[str]]]:
     remaining = list(scored)
     selected: list[tuple[float, Entry, list[str]]] = []
     used_prop_counts: dict[str, int] = {}
     used_player_counts: dict[str, int] = {}
 
-    while remaining and len(selected) < limit:
+    while len(selected) < limit:
+        if selected and discover:
+            discovered = discover(used_player_counts)
+            if discovered:
+                remaining.extend(discovered)
+                remaining.sort(key=lambda row: row[0], reverse=True)
+        if not remaining:
+            break
         best_score = remaining[0][0]
         comparable = [row for row in remaining if row[0] >= best_score - quality_band]
 
@@ -172,8 +229,8 @@ def _diversified_scored_entries(
             keys = {prop_exposure_key(prop) for prop in entry.props}
             players = {canonical_person_key(prop.player.name) for prop in entry.props}
             return (
-                len(keys & avoid_prop_keys),
                 sum(used_player_counts.get(player, 0) for player in players),
+                len(keys & avoid_prop_keys),
                 sum(used_prop_counts.get(key, 0) for key in keys),
                 -score,
             )
@@ -270,7 +327,8 @@ def _candidate_sort_key(prop: Prop) -> tuple[int, float, float, float, float, st
     )
 
 
-def _beam_combinations(candidates: list[Prop], leg_count: int, beam_width: int = 1500):
+def _beam_combinations(candidates: list[Prop], leg_count: int, beam_width: int = 1500, *, exposure_costs: dict[int, int] | None = None):
+    push_costs = {id(prop): push_risk(prop)["score"] / 10.0 for prop in candidates}
     states: list[tuple[tuple[int, ...], tuple[Prop, ...]]] = [((), ())]
     for _ in range(leg_count):
         expanded: list[tuple[float, tuple[int, ...], tuple[Prop, ...]]] = []
@@ -286,10 +344,13 @@ def _beam_combinations(candidates: list[Prop], leg_count: int, beam_width: int =
                     sum(prop.confidence for prop in next_props) / len(next_props)
                     + sum(prop.edge for prop in next_props) * 4.0
                     + sum(3.0 for prop in next_props if prop.forecast_paid_eligible)
-                    - sum(push_risk(prop)["score"] for prop in next_props) / 10.0
+                    - sum(push_costs[id(prop)] for prop in next_props)
                 )
                 expanded.append((partial_score, indices + (index,), next_props))
-        expanded.sort(key=lambda row: row[0], reverse=True)
+        if exposure_costs:
+            expanded.sort(key=lambda row: (sum(exposure_costs[id(prop)] for prop in row[2]), -row[0]))
+        else:
+            expanded.sort(key=lambda row: row[0], reverse=True)
         states = [(indices, props) for _, indices, props in expanded[:beam_width]]
         if not states:
             break

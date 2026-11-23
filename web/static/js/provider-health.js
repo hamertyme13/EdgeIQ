@@ -66,6 +66,12 @@
         ['fresh', 'connected'].includes(String(provider.status || '').toLowerCase()) && provider.producing_data === true
       );
       const needsRefresh = relevant.length - fresh.length;
+      const latest = relevant.map((provider) => Date.parse(provider.last_success_at || ""))
+        .filter(Number.isFinite).sort((a, b) => b - a)[0];
+      const lastSuccess = $('today-provider-last-success');
+      if (lastSuccess) lastSuccess.textContent = latest == null
+        ? 'No successful sportsbook refresh recorded'
+        : `Latest sportsbook refresh: ${formatDateTime(new Date(latest).toISOString())}`;
       status.classList.toggle('needs-refresh', needsRefresh > 0);
       status.classList.toggle('is-fresh', needsRefresh === 0 && fresh.length > 0);
       if (needsRefresh) {

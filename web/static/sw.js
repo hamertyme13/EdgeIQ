@@ -1,4 +1,4 @@
-const CACHE_NAME = "edgeiq-shell-20261114-ready-transfer";
+const CACHE_NAME = "edgeiq-shell-20261122-generator-coverage";
 const SHELL_ASSETS = [
   "/",
   "/static/index.html",

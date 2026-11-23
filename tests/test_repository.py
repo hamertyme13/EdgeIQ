@@ -44,3 +44,25 @@ def test_game_time_backfill_reports_player_name_without_crashing() -> None:
 
     assert result["updated"] == 1
     assert result["repairs"][0]["player"] == "Backfill Player"
+
+
+def test_schedule_recovery_does_not_retarget_exact_offer():
+    start = "2026-11-21T20:30:00Z"
+    with SessionLocal() as session:
+        entry = EntryModel(platform="PrizePicks", average_confidence=55.0, average_edge=1.0, status="Pending", result="")
+        session.add(entry)
+        session.flush()
+        prop = EntryPropModel(
+            entry_id=entry.id, player_name="Dustin Wolf", team="CGY", sport="NHL",
+            stat="Saves", line=20.5, platform="PrizePicks", game="CHI @ CGY",
+            game_time=start, provider_offer_id="17277778",
+        )
+        session.add(prop)
+        session.commit()
+        prop_id = prop.id
+    EntryRepository.backfill_game_times(
+        [{"sport": "NHL", "game": "CHI @ CGY", "game_time": "2026-11-24T00:30:00Z"}],
+        pending_only=True, overwrite=True,
+    )
+    with SessionLocal() as session:
+        assert session.get(EntryPropModel, prop_id).game_time == start

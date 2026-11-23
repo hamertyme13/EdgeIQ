@@ -11,7 +11,7 @@
     <link rel="manifest" href="/static/manifest.webmanifest" />
     <link rel="icon" href="/static/edgeiq-icon.png" />
     <link rel="apple-touch-icon" href="/static/edgeiq-icon.png" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261114-ready-transfer" onerror="this.onerror=null;this.href='styles.css';" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261122-panel-layout" onerror="this.onerror=null;this.href='styles.css';" />
   </head>
   <body>
     <div class="app-shell">
@@ -43,6 +43,7 @@
             <details class="consumer-more">
               <summary>More</summary>
               <div class="consumer-more-content">
+                <button class="secondary mobile-menu-install" type="button" data-phone-install>Install EdgeIQ</button>
                 <button class="secondary" type="button" data-view-shortcut="games">Games Today</button>
                 <button class="secondary" type="button" data-view-shortcut="best-lines">Best Lines</button>
                 <button class="secondary" type="button" data-workspace-jump="decision-desk:value">Watchlists + Value Tools</button>
@@ -158,6 +159,7 @@
               </div>
               <div class="today-refresh-actions" aria-label="Today refresh controls">
                 <span id="today-provider-status" class="today-provider-status" role="status">Checking provider freshness...</span>
+                <small id="today-provider-last-success" class="subtle"></small>
                 <div class="toolbar">
                   <label class="today-sport-control" for="today-sport">Sport
                     <select id="today-sport" aria-label="Today sport">
@@ -179,9 +181,11 @@
                       <option>NASCAR</option>
                     </select>
                   </label>
+                  <button type="button" data-focus-opportunity-board>Explore Props</button>
                   <button id="refresh-today-providers" class="secondary" type="button">Refresh Providers</button>
                   <button id="refresh-daily-briefing" class="secondary" type="button">Refresh Briefing</button>
                 </div>
+                <div id="today-provider-progress" class="refresh-job-progress" hidden></div>
                 <details id="briefing-schedule" class="briefing-schedule">
                   <summary>Schedule Briefing</summary>
                   <div class="briefing-schedule-controls">
@@ -196,8 +200,7 @@
               </div>
             </div>
             <div id="daily-briefing-summary" class="daily-briefing-summary muted-card">Building the morning betting plan...</div>
-            <details id="slate-change-panel" class="slate-change-panel"><summary>Since your last refresh</summary><div id="slate-change-output">Refresh the briefing again to compare this slate.</div></details>
-            <div id="daily-scan-status" class="daily-scan-status muted-card">No Daily Briefing scan has run yet today.</div>
+            <div id="today-briefing-progress" class="refresh-job-progress" hidden></div>
             <div class="phone-briefing-actions">
               <button class="secondary" type="button" data-phone-scan>Scan Now</button>
               <button class="secondary" type="button" data-view-shortcut="entries">Build Entry</button>
@@ -206,8 +209,8 @@
             <div class="daily-briefing-decision">
               <div class="briefing-column briefing-bet briefing-hero-card">
                 <div class="briefing-column-header">
-                  <span>Today's Cleared Card</span>
-                  <small>Real money candidate</small>
+                  <span id="daily-card-heading">Today's Card Review</span>
+                  <small id="daily-card-release">Release status pending</small>
                 </div>
                 <div id="daily-bet-list" class="briefing-card-list"></div>
               </div>
@@ -257,6 +260,11 @@
             </details>
           </section>
           <div id="recommendation-accuracy" class="panel recommendation-accuracy-panel" data-advanced-only></div>
+          <details class="inline-disclosure">
+            <summary>Briefing and scan history</summary>
+            <details id="slate-change-panel" class="slate-change-panel"><summary>Since your last refresh</summary><div id="slate-change-output">Refresh the briefing again to compare this slate.</div></details>
+            <div id="daily-scan-status" class="daily-scan-status muted-card">No Daily Briefing scan has run yet today.</div>
+          </details>
         </section>
         <section id="tools" class="view" aria-label="Tools and signals">
           <details id="decision-desk" class="dashboard-support-drawer" data-workspace="decision-desk" open>
@@ -296,41 +304,6 @@
                 <h3>Sportsbook Sync</h3>
                 <div id="sportsbook-sync-list" class="suggestion-list"></div>
                 <button id="refresh-sportsbook-sync" class="secondary" type="button">Refresh Sync Status</button>
-              </div>
-              <div class="mini-tool stack trending-props-tool">
-                <div class="panel-header compact-panel-header">
-                  <div>
-                    <h3>Trending Props</h3>
-                    <p>The 15 strongest trackable props for the selected sport, ranked by model and data strength.</p>
-                  </div>
-                  <span id="trending-props-count" class="status-pill">Not loaded</span>
-                </div>
-                <div class="form-grid compact-controls trending-props-controls">
-                  <label>Platform
-                    <select id="trending-props-platform">
-                      <option>PrizePicks</option>
-                      <option>Underdog</option>
-                      <option>Both</option>
-                    </select>
-                  </label>
-                  <label>Sport
-                    <select id="trending-props-sport">
-                      <option>WNBA</option>
-                      <option>NBA</option>
-                      <option>MLB</option>
-                      <option>NFL</option>
-                      <option value="NCAAF">College Football</option>
-                      <option>All Sports</option>
-                    </select>
-                  </label>
-                  <button id="refresh-trending-props" class="secondary" type="button">Load Trending</button>
-                </div>
-                <div class="toolbar trending-selection-actions">
-                  <button id="send-selected-trending" type="button" disabled>Send selected (0)</button>
-                  <button id="clear-selected-trending" class="secondary" type="button" disabled>Clear selection</button>
-                </div>
-                <p id="trending-props-status" class="subtle">Choose a sport to rank its strongest trackable props.</p>
-                <div id="trending-props-list" class="trending-props-list"></div>
               </div>
               <form id="watchlist-form" class="mini-tool stack">
                 <h3>Prop Watchlist</h3>
@@ -452,7 +425,7 @@
             </div>
             <div id="timing-alert-list" class="timing-alert-list"></div>
           </div>
-          <div class="dashboard-layout" data-workspace-pane="builder" hidden>
+          <div class="dashboard-layout ask-research-layout" data-workspace-pane="builder" hidden>
             <div class="panel ai-parlay-panel command-panel">
               <div class="panel-header">
                 <div>
@@ -501,9 +474,18 @@
                 <summary>Build a custom entry from the live board</summary>
                 <p id="ai-parlay-status" class="subtle">Ask for a custom entry from the live board.</p>
                 <label class="ask-question-label" for="ai-parlay-input">Entry request</label>
-                <div class="chat-row"><input id="ai-parlay-input" value="Build me the best entry from today's briefing" /></div>
+                <div class="toolbar">
+                  <label>Sportsbook <select id="ai-parlay-platform"><option value="">Current sportsbook</option><option>PrizePicks</option><option>Underdog</option><option>DraftKings Pick6</option><option>Sleeper</option></select></label>
+                  <label><input type="checkbox" id="ai-parlay-standard"> Standard lines only</label>
+                  <button class="secondary" id="ai-parlay-load-games" type="button">Load Today's Games</button>
+                </div>
+                <fieldset id="ai-parlay-game-filter" hidden>
+                  <legend>Limit to selected games</legend>
+                  <div id="ai-parlay-games" class="generator-game-options"></div>
+                </fieldset>
+                <div class="chat-row"><input id="ai-parlay-input" placeholder="Example: confirmed 4-leg NBA card, only Unders" /></div>
                 <div class="quick-prompts">
-                  <button class="micro-button" data-ai-prompt="Give me a safer 2-leg parlay for WNBA">Safer 2-leg</button>
+                  <button class="micro-button" data-ai-prompt="Give me a safer 2-leg parlay">Safer 2-leg</button>
                   <button class="micro-button" data-ai-prompt="Give me the best confirmed 3-leg parlay">Confirmed 3-leg</button>
                   <button class="micro-button" data-ai-prompt="Give me an aggressive 4-leg parlay">Aggressive 4-leg</button>
                 </div>
@@ -613,10 +595,10 @@
           </div>
           <div id="game-intelligence-status" class="inline-status" role="status">Open Games to load the latest saved predictions.</div>
           <div id="game-intelligence-list" class="game-intelligence-grid" aria-live="polite"></div>
-          <div class="panel game-model-governance">
-            <div class="panel-header"><div><p class="eyebrow">Shadow Evaluation</p><h2>Model Governance</h2></div></div>
+          <details class="panel game-model-governance">
+            <summary>Model Governance</summary>
             <div id="game-intelligence-governance" class="suggestion-list"></div>
-          </div>
+          </details>
         </section>
 
         <section id="entries" class="view">
@@ -676,7 +658,7 @@
                 <div class="panel-header">
                   <div>
                     <h2>Entry Builder</h2>
-                    <p id="entry-status">Add props from Today or manually.</p>
+                    <p id="entry-status" role="status">Add props from Today or manually.</p>
                   </div>
                 </div>
                 <div id="entry-loss-protection" class="entry-protection-card muted-card">Checking Loss Protection...</div>
@@ -879,7 +861,7 @@
                   </label>
                   <p class="subtle">Enter wins:multiplier pairs exactly as shown in the provider app. EdgeIQ estimates EV from this payout and its calibrated probabilities; it does not verify the displayed payout automatically.</p>
                 </details>
-                <div class="table-wrap compact entry-builder-table">
+                <div class="table-wrap entry-builder-table" role="region" aria-label="Entry props" tabindex="0">
                   <table>
                     <thead>
                       <tr>
@@ -895,7 +877,7 @@
                     <tbody id="entry-props"></tbody>
                   </table>
                 </div>
-                <button id="entry-props-next" type="button" class="secondary entry-props-next" disabled>Review Card</button>
+                <div class="entry-props-navigation"><button id="entry-props-next" type="button" class="secondary entry-props-next" disabled>Review Card</button></div>
                 <div class="entry-action-dock">
                   <div id="entry-card-summary" class="entry-card-summary" aria-live="polite">
                     <strong>0 legs</strong><span>Add at least two props to begin.</span>
@@ -929,8 +911,20 @@
                   <button class="workspace-tab active" type="button" data-workspace-tab="best">Best Entries</button>
                   <button class="workspace-tab" type="button" data-workspace-tab="verified">Verified Only</button>
                   <button class="workspace-tab" type="button" data-workspace-tab="custom">Portfolio</button>
+                  <button class="workspace-tab" type="button" data-workspace-tab="past-hits">Past Hits</button>
                 </div>
               </div>
+              <section class="panel" data-workspace-pane="past-hits" hidden>
+                <div class="panel-header"><div><h2>Past Hits</h2><p>Paper cards from yesterday's verified winners and today's cached standard lines.</p></div></div>
+                <div class="form-grid compact-controls">
+                  <label class="field-label">Sport<select id="past-hits-sport"><option>NBA</option><option>NFL</option><option>NCAAF</option><option>MLB</option><option>NHL</option><option>WNBA</option></select></label>
+                  <label class="field-label">Sportsbook<select id="past-hits-platform"><option>PrizePicks</option><option>Underdog</option><option>DraftKings Pick6</option><option>Sleeper</option></select></label>
+                  <label class="field-label">Legs<select id="past-hits-legs"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+                  <button id="generate-past-hits" type="button">Build Paper Card</button>
+                </div>
+                <p id="past-hits-status" class="subtle" role="status"></p>
+                <div id="past-hits-result"></div>
+              </section>
               <details class="panel tool-group" data-workspace-pane="verified" hidden>
                 <summary>
                   <span>Verified Entry Generator</span>
@@ -1272,6 +1266,7 @@
             </div>
             <div class="workspace-tab-strip" role="tablist" aria-label="Research sections">
               <button class="workspace-tab active" type="button" data-workspace-tab="prop">Prop Research</button>
+              <button class="workspace-tab" type="button" data-workspace-tab="trending">Trending Props</button>
               <button class="workspace-tab" type="button" data-workspace-tab="market" data-advanced-only>Market + Risk</button>
               <button class="workspace-tab" type="button" data-workspace-tab="imports" data-advanced-only>Import Center</button>
             </div>
@@ -1286,6 +1281,11 @@
                 <option>WNBA</option><option>NBA</option><option>NFL</option><option>MLB</option><option>NHL</option><option>NCAAF</option><option>NCAAM</option><option>NCAAW</option><option>MLS</option><option>EPL</option><option>UCL</option><option>TENNIS</option><option>PGA</option><option>MMA</option><option>NASCAR</option>
               </select></label>
               <label>Player<input id="research-context-player" list="research-player-options" autocomplete="off" placeholder="Search player" /></label>
+              <div id="research-matchup-filter" hidden>
+                <label>Matchup players<select id="research-matchup-player"><option value="">Choose a player</option></select></label>
+                <button id="retry-research-matchup" type="button" class="secondary" hidden>Retry player lookup</button>
+                <button id="clear-research-matchup" type="button" class="secondary">Search players manually</button>
+              </div>
               <datalist id="research-player-options"></datalist>
               <label>Stat<input id="research-context-stat" list="research-stat-options" autocomplete="off" placeholder="Select a supported stat" /></label>
               <datalist id="research-stat-options"></datalist>
@@ -1296,7 +1296,7 @@
                 <option>Sleeper</option>
                 <option>Ball Don't Lie</option>
               </select></label>
-              <label>Line <small class="subtle">optional</small><input id="research-context-line" type="number" step="0.1" list="research-line-options" placeholder="Exact offer line" aria-label="Research line" /></label>
+              <label><span>Line <small class="subtle">(optional)</small></span><input id="research-context-line" type="number" step="0.1" list="research-line-options" placeholder="Exact offer line" aria-label="Research line" /></label>
               <datalist id="research-line-options"></datalist>
               <button type="submit">Run Full Research</button>
             </div>
@@ -1309,6 +1309,38 @@
             </div></details>
             <div id="research-history-list" class="research-history-list"><span class="subtle">Your recent player research will appear here.</span></div>
           </form>
+          <section class="panel research-trending-panel" data-workspace-pane="trending" aria-labelledby="trending-props-title" hidden>
+            <div class="panel-header">
+              <div>
+                <p class="eyebrow">Market Activity</p>
+                <h2 id="trending-props-title">Trending Props</h2>
+                <p>Up to 15 trackable props, graded from model confidence, history, and data quality. A grade is not a win probability.</p>
+              </div>
+              <span id="trending-props-count" class="status-pill">Not loaded</span>
+            </div>
+            <div class="form-grid compact-controls trending-props-controls">
+              <label>Platform
+                <select id="trending-props-platform">
+                  <option>PrizePicks</option><option>Underdog</option><option>Both</option>
+                </select>
+              </label>
+              <label>Sport
+                <select id="trending-props-sport">
+                  <option>WNBA</option><option>NBA</option><option>MLB</option><option>NFL</option>
+                  <option value="NCAAF">College Football</option><option>NHL</option><option>NCAAM</option><option>NCAAW</option>
+                  <option>MLS</option><option>EPL</option><option>UCL</option><option>TENNIS</option><option>PGA</option><option>MMA</option><option>NASCAR</option><option>All Sports</option>
+                </select>
+              </label>
+              <button id="refresh-trending-props" class="secondary" type="button">Load Trending</button>
+            </div>
+            <div class="toolbar trending-selection-actions">
+              <button id="send-selected-trending" type="button" disabled>Send selected (0)</button>
+              <button id="replace-with-trending" class="secondary" type="button" hidden>Replace draft</button>
+              <button id="clear-selected-trending" class="secondary" type="button" disabled>Clear selection</button>
+            </div>
+            <p id="trending-props-status" class="subtle" role="status">Choose a sport to rank its strongest trackable props.</p>
+            <div id="trending-props-list" class="trending-props-list"></div>
+          </section>
           <div class="tool-groups">
             <details class="panel tool-group" open data-workspace-pane="prop">
               <summary>
@@ -1631,18 +1663,18 @@
             <div class="panel">
               <h2>Track Bet</h2>
               <form id="bet-form" class="form-grid">
-                <input id="bet-sport" placeholder="Sport" />
-                <input id="bet-game" placeholder="Game" />
-                <input id="bet-description" placeholder="Description" />
-                <input id="bet-odds" type="number" placeholder="Odds" />
-                <input id="bet-wager" type="number" step="0.01" placeholder="Wager" />
-                <select id="bet-result">
+                <label class="field-label">Sport<input id="bet-sport" /></label>
+                <label class="field-label">Game<input id="bet-game" /></label>
+                <label class="field-label">Description<input id="bet-description" /></label>
+                <label class="field-label">Odds<input id="bet-odds" type="number" /></label>
+                <label class="field-label">Wager<input id="bet-wager" type="number" step="0.01" /></label>
+                <label class="field-label">Bet result<select id="bet-result">
                   <option>Win</option>
                   <option>Loss</option>
                   <option>Push</option>
-                </select>
-                <input id="bet-platform" placeholder="Platform" />
-                <input id="bet-stat" placeholder="Stat type" />
+                </select></label>
+                <label class="field-label">Platform<input id="bet-platform" /></label>
+                <label class="field-label">Stat type<input id="bet-stat" /></label>
                 <button type="submit">Save Bet</button>
               </form>
             </div>
@@ -1654,12 +1686,12 @@
                 </div>
               </div>
               <form id="bankroll-transaction-form" class="form-grid">
-                <select id="bankroll-transaction-type">
+                <label class="field-label">Transaction type<select id="bankroll-transaction-type">
                   <option>Deposit</option>
                   <option>Withdrawal</option>
-                </select>
-                <input id="bankroll-transaction-amount" type="number" min="0" step="0.01" placeholder="Amount" />
-                <input id="bankroll-transaction-note" placeholder="Note" />
+                </select></label>
+                <label class="field-label">Amount<input id="bankroll-transaction-amount" type="number" min="0" step="0.01" /></label>
+                <label class="field-label">Note<input id="bankroll-transaction-note" /></label>
                 <button type="submit">Save Transaction</button>
               </form>
               <div id="bankroll-transaction-list" class="suggestion-list"></div>
@@ -1691,11 +1723,12 @@
             <div class="panel">
               <div class="panel-header">
                 <div>
-                  <h2>Completed Entry History</h2>
+                  <h2>Settled Entries</h2>
                   <p id="entry-history-status">Leg-level final stats from placed entries.</p>
                 </div>
                 <button class="secondary recheck-final-stats">Recheck Final Stats</button>
               </div>
+              <div class="refresh-job-progress" data-results-refresh-progress role="status" hidden></div>
               <div id="entry-history-list" class="suggestion-list"></div>
             </div>
             <div class="panel">
@@ -1752,6 +1785,7 @@
                 <button class="secondary" data-view-shortcut="bets">Open Bet Ledger</button>
               </div>
             </div>
+            <div class="refresh-job-progress" data-results-refresh-progress role="status" hidden></div>
             <div id="performance-summary" class="stats-grid"></div>
             <details class="inline-disclosure performance-summary-details">
               <summary><span>All-time and account metrics</span><small>Record, bankroll, and pending exposure</small></summary>
@@ -2013,7 +2047,7 @@
     <script src="/static/js/player-hit-rankings.js?v=20260929-briefing-schedule"></script>
     <script src="/static/js/opportunity-score.js?v=20260930-score-explain"></script>
     <script src="/static/js/model-version-evaluation.js?v=20261001-results-speed"></script>
-    <script src="/static/js/games.js?v=20261110-research-hits-15"></script>
+    <script src="/static/js/games.js?v=20261121-past-hits"></script>
     <script src="/static/js/best-lines.js?v=20260929-briefing-schedule"></script>
     <script src="/static/js/model-track-record.js?v=20261007-model-record"></script>
     <script src="/static/js/evidence-lab.js?v=20261004-evidence-lab"></script>
@@ -2034,7 +2068,7 @@
         document.write('<script src="js/alerts.js"><\/script>');
       }
     </script>
-    <script src="/static/js/provider-health.js?v=20261113-nba-schedule-16"></script>
+    <script src="/static/js/provider-health.js?v=20261121-results-workflow"></script>
     <script>
       if (!window.EdgeIQProviderHealth) {
         document.write('<script src="js/provider-health.js"><\/script>');
@@ -2042,9 +2076,9 @@
     </script>
     <script src="/static/js/market-disagreement.js?v=20261007-market-disagreement"></script>
     <script src="/static/js/market-model-timeline.js?v=20261007-timeline-series"></script>
-    <script src="/static/js/entry-summary.js?v=20260929-briefing-schedule"></script>
-    <script src="/static/js/player-workspace.js?v=20261113-nba-shooting-18"></script>
-    <script src="/static/app.js?v=20261114-ready-transfer"></script>
+    <script src="/static/js/entry-summary.js?v=20261122-break-even"></script>
+    <script src="/static/js/player-workspace.js?v=20261121-past-hits"></script>
+    <script src="/static/app.js?v=20261122-generator-coverage"></script>
     <script>
       if (!window.EdgeIQLoaded) {
         document.write('<script src="app.js"><\/script>');

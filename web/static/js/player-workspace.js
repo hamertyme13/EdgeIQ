@@ -271,6 +271,11 @@
           } else {
             const summary = document.createElement("p");
             summary.textContent = lockedModelSummary(report);
+            const releaseGate = document.createElement("p");
+            const blockers = report.release_gate?.blockers || [];
+            releaseGate.textContent = blockers.length
+              ? `NBA Points challenger remains research-only. To qualify: ${blockers.join(" ")}`
+              : "NBA Points challenger release evidence is unavailable.";
             const versions = document.createElement("ul");
             (report.versions || []).forEach((row) => {
               const item = document.createElement("li");
@@ -353,6 +358,16 @@
                 if (holdout.forecast_vs_exact_line?.status === "line_lower_error") {
                   holdoutItem.textContent += ` The exact line had ${number(holdout.forecast_vs_exact_line.mae_difference_points)} fewer points of MAE on these same offers; this challenger has not beaten the line baseline.`;
                 }
+                const matchup = holdout.matchup_shadow_vs_base;
+                if (matchup) {
+                  holdoutItem.textContent += matchup.status === "exploratory_paired_comparison"
+                    ? ` Matchup shadow on ${matchup.samples} paired offers: MAE ${number(matchup.candidate_mae)} vs ${number(matchup.baseline_mae)} for the selected forecast.`
+                    : ` Matchup shadow: ${matchup.samples}/${matchup.minimum_samples} paired offers across ${matchup.game_dates}/${matchup.minimum_dates} dates. Not enough evidence for an error comparison.`;
+                }
+                const probability = holdout.probability_benchmarks;
+                if (probability) {
+                  holdoutItem.textContent += ` Probability benchmarks (Brier, lower is better): 50% baseline ${probability.coin_flip_brier}; earlier settled hit-rate baseline ${probability.earlier_hit_rate_brier ?? "unavailable"} (${probability.earlier_sample_count} earlier outcomes). These are not sportsbook probabilities.`;
+                }
                 if (holdout.excluded_unverified_history_timing) {
                   holdoutItem.textContent += ` ${holdout.excluded_unverified_history_timing} board forecasts were withheld because pregame history timing was not verified.`;
                 }
@@ -382,7 +397,7 @@
             });
             const caution = document.createElement("p");
             caution.textContent = report.challenger_comparison?.reason || "Challenger comparison unavailable.";
-            output.replaceChildren(summary, versions, caution);
+            output.replaceChildren(summary, releaseGate, versions, caution);
             const paired = report.challenger_comparison?.versions || [];
             if (paired.length) {
               const comparisons = document.createElement("ul");

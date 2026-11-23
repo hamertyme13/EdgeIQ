@@ -28,6 +28,19 @@ def _generator_game_key(prop: dict) -> str:
     return f"{sport}|{matchup}" if sport else ""
 
 
+def filter_ask_entry_offers(props: list[dict], game_keys: set[str], standard_only: bool) -> list[dict]:
+    return [
+        prop for prop in props
+        if (not game_keys or _generator_game_key(prop) in game_keys)
+        and (not standard_only or (
+            str(prop.get("line_offer_type") or prop.get("odds_type") or "standard").strip().casefold() == "standard"
+            and not any(prop.get(flag) for flag in (
+                "adjusted_line", "adjusted_odds", "is_discounted_line", "is_premium_line",
+            ))
+        ))
+    ]
+
+
 def generator_games_payload(
     sport: str,
     platform: str,
@@ -37,7 +50,12 @@ def generator_games_payload(
 ) -> dict:
     """List only today's identifiable matchups with usable provider offers."""
     sport_filter = _sport_filter(sport)
-    grouped = props_by_platform(platform, fetch_props(platform, sport_filter))
+    candidates = fetch_props(platform, sport_filter)
+    grouped = props_by_platform(platform, candidates)
+    pool_source = (
+        "briefing_preview" if any(row.get("_generator_pool_source") == "briefing_preview" for row in candidates)
+        else "provider_cache" if candidates else "unavailable"
+    )
     games: dict[str, dict] = {}
     players_by_game: dict[str, set[str]] = {}
     for _, props in grouped:
@@ -59,7 +77,8 @@ def generator_games_payload(
     for key, game in games.items():
         game["player_count"] = len(players_by_game.get(key, set()))
     return {"games": sorted(games.values(), key=lambda row: (row["game_time"], row["game"])),
-            "platform": platform, "sport": sport_filter or "All Sports"}
+            "platform": platform, "sport": sport_filter or "All Sports", "pool_source": pool_source,
+            "unlisted_offer_count": len(candidates) - sum(game["prop_count"] for game in games.values())}
 
 
 def builder_offers_payload(
@@ -197,6 +216,8 @@ def trending_props_payload(
                 "confidence": None,
                 "grade": "Watch",
                 "grade_score": round(activity_score, 1),
+                "grade_components": None,
+                "grade_capped": False,
                 "data_quality": {"label": "Provider market", "score": 0, "flags": ["Final stats source needed"]},
                 "data_strength": ["Provider-backed", "Final stats unavailable"],
                 "history_sample": 0,
@@ -213,6 +234,13 @@ def trending_props_payload(
         history_score = min(100.0, history_sample * 5.0)
         forecast_score = 100.0 if analyzed.get("forecast_paid_eligible") else 40.0
         activity_score = min(100.0, max(0.0, float(raw.get("trending_count") or 0)) / 1000.0)
+        grade_components = {
+            "model_confidence": round(confidence * 0.45, 1),
+            "data_quality": round(quality_score * 0.30, 1),
+            "history": round(history_score * 0.12, 1),
+            "forecast_evidence": round(forecast_score * 0.08, 1),
+            "market_activity": round(activity_score * 0.05, 1),
+        }
         grade_score = (
             confidence * 0.45
             + quality_score * 0.30
@@ -220,6 +248,7 @@ def trending_props_payload(
             + forecast_score * 0.08
             + activity_score * 0.05
         )
+        grade_capped = not analyzed.get("forecast_paid_eligible") and grade_score > 69.9
         if not analyzed.get("forecast_paid_eligible"):
             grade_score = min(grade_score, 69.9)
         grade = "A" if grade_score >= 80 else "B" if grade_score >= 70 else "C" if grade_score >= 58 else "D"
@@ -230,6 +259,8 @@ def trending_props_payload(
             "confidence": round(confidence, 1),
             "grade": grade,
             "grade_score": round(grade_score, 1),
+            "grade_components": grade_components,
+            "grade_capped": grade_capped,
             "data_quality": analyzed.get("data_quality") or {},
             "data_strength": analyzed.get("data_strength") or [],
             "history_sample": history_sample,
@@ -361,6 +392,7 @@ def entry_suggestions_payload(
     avoid_prop_keys: set[str] | None = None,
     direction_filter: str = "Both",
     game_key: str = "",
+    prefer_broad_pool: bool = False,
 ) -> dict:
     started = time.perf_counter()
     sport_filter = _sport_filter(sport)
@@ -426,11 +458,18 @@ def entry_suggestions_payload(
         raw_props = [prop for prop in raw_props if _generator_game_key(prop) in selected_game_keys]
     source = "daily_briefing_snapshot"
     live_props: list[dict] | None = None
-    if selected_game_keys or _distinct_player_count(raw_props) < leg_count:
+    coverage_target = leg_count * 5 if prefer_broad_pool else leg_count
+    if selected_game_keys or _distinct_player_count(raw_props) < coverage_target:
         live_props = fetch_props(entry_platform, sport_filter)
         if selected_game_keys:
             live_props = [prop for prop in live_props if _generator_game_key(prop) in selected_game_keys]
-        if selected_game_keys or _distinct_player_count(live_props) > _distinct_player_count(raw_props):
+        if prefer_broad_pool and not selected_game_keys:
+            def same_day_players(rows: list[dict]) -> int:
+                return _distinct_player_count([prop for _, group in props_by_platform(entry_platform, rows) for prop in group])
+            wider_board = same_day_players(live_props) > same_day_players(raw_props)
+        else:
+            wider_board = _distinct_player_count(live_props) > _distinct_player_count(raw_props)
+        if selected_game_keys or wider_board:
             raw_props = live_props
             source = "live_provider_board"
     cache_key = (
@@ -454,7 +493,7 @@ def entry_suggestions_payload(
         return payload
     platform_pairs = props_by_platform(entry_platform, raw_props)
     if not platform_pairs and source == "daily_briefing_snapshot":
-        raw_props = fetch_props(entry_platform, sport_filter)
+        raw_props = live_props if live_props is not None else fetch_props(entry_platform, sport_filter)
         if selected_game_keys:
             raw_props = [prop for prop in raw_props if _generator_game_key(prop) in selected_game_keys]
         platform_pairs = props_by_platform(entry_platform, raw_props)
@@ -564,6 +603,9 @@ def entry_suggestions_payload(
         "diversification": {
             "enabled": True,
             "unique_props": len(seen_keys),
+            "unique_players": _distinct_player_count(
+                [prop for row in serialized for prop in row.get("entry", {}).get("props", [])],
+            ),
             "reused_props": reused_count,
             "recent_props_avoided": len(avoid_prop_keys or set()),
             "message": (
@@ -620,7 +662,9 @@ def _generate_entry_suggestions(
             else:
                 remaining.append(prop)
         bounded_props = (first_per_player + remaining)[:limit]
-        options = {"direction_filter": direction_filter} if direction_filter != "Both" else {}
+        options: dict = {"direction_filter": direction_filter} if direction_filter != "Both" else {}
+        if sport != "All Sports":
+            options["candidate_pool_limit"] = min(40, max(15, 5 * leg_count, 32 if direction_filter != "Both" else 0))
         suggestions.extend(
             suggest(
                 bounded_props,

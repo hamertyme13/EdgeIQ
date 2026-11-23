@@ -222,6 +222,16 @@ def forecast_prop(
         opportunity_validation=opportunity_validation,
     )
     contextual_mean = float(selection["projection"])
+    matchup_shadow = {
+        "model_version": "head-to-head-shrinkage-shadow-v1",
+        "base_projection": round(contextual_mean, 2),
+        "adjusted_projection": round(contextual_mean + (opponent_mean - contextual_mean) * opponent_weight, 2)
+        if opponent_mean is not None else None,
+        "opponent": opponent,
+        "games": len(opponent_values),
+        "weight": round(opponent_weight, 3),
+        "applied_to_projection": False,
+    }
     raw_probability = _side_probability(contextual_mean, sigma, float(line), direction, stat)
     over_probability = _side_probability(contextual_mean, sigma, float(line), "Over", stat)
     under_probability = _side_probability(contextual_mean, sigma, float(line), "Under", stat)
@@ -332,6 +342,7 @@ def forecast_prop(
             "opponent_average_difference": round(opponent_mean - projection_center, 3) if opponent_mean is not None else None,
             "opponent_adjustment_weight": round(opponent_weight, 3),
             "opponent_projection_delta": round(contextual_mean - regularized_center, 3),
+            "matchup_projection_shadow": matchup_shadow,
             "rest_days": _rest_days(game_time, rows),
             "season_start": min((str(row.get("game_date") or "")[:10] for row in season_rows if row.get("game_date")), default=""),
             "season_end": max((str(row.get("game_date") or "")[:10] for row in season_rows if row.get("game_date")), default=""),
@@ -543,7 +554,7 @@ def _opportunity_rate_projection(rows: list[dict], policy: dict) -> dict:
 
 def _opportunity_walk_forward_validation(rows: list[dict], policy: dict) -> dict:
     """Evaluate workload-rate forecasts using only information available before each game."""
-    descending: list[tuple[float, float]] = []
+    descending: list[tuple[str, float, float]] = []
     for row in rows:
         opportunity = next(
             (row.get(key) for key in policy["opportunity_keys"] if row.get(key) is not None),
@@ -556,23 +567,27 @@ def _opportunity_walk_forward_validation(rows: list[dict], policy: dict) -> dict
             volume = float(cast(float | str, opportunity))
         except (KeyError, TypeError, ValueError):
             continue
-        if volume > 0:
-            descending.append((actual, volume))
-    chronological = list(reversed(descending))
+        day = _date_text(row.get("game_date"))
+        if day and math.isfinite(actual) and math.isfinite(volume) and volume > 0:
+            descending.append((day, actual, volume))
+    chronological = sorted(reversed(descending), key=lambda row: row[0])
     errors: list[float] = []
+    baseline_errors: list[float] = []
     for index in range(5, len(chronological)):
-        train = chronological[:index]
-        actual = chronological[index][0]
-        total_volume = sum(volume for _, volume in train)
-        if total_volume <= 0:
+        day, actual, _ = chronological[index]
+        train = [row for row in chronological[:index] if row[0] < day]
+        if len(train) < 5:
             continue
-        production_rate = sum(result for result, _ in train) / total_volume
-        expected_volume = sum(volume for _, volume in train[-5:]) / len(train[-5:])
+        total_volume = sum(volume for _, _, volume in train)
+        production_rate = sum(result for _, result, _ in train) / total_volume
+        expected_volume = sum(volume for _, _, volume in train[-5:]) / 5
         errors.append(abs((production_rate * expected_volume) - actual))
+        baseline_errors.append(abs(sum(result for _, result, _ in train[-5:]) / 5 - actual))
     return {
         "key": "opportunity_aware",
         "samples": len(errors),
         "mae": round(sum(errors) / len(errors), 4) if errors else None,
+        "recent_five_mae": round(sum(baseline_errors) / len(baseline_errors), 4) if baseline_errors else None,
         "leakage_free": True,
         "method": "prior production per opportunity multiplied by prior-five expected workload",
     }

@@ -16,6 +16,9 @@ def test_entry_builder_has_three_gated_steps_and_one_primary_review_action() -> 
     assert 'id="entry-posted-offers"' in html
     assert '.entry-builder-table tr[data-entry-leg]' in css
     assert '.entry-review-overview[hidden]' in css
+    assert 'role="region" aria-label="Entry props" tabindex="0"' in html
+    assert '.entry-builder-table { max-height: min(55dvh, 32rem); overflow: auto; }' in css
+    assert html.index('aria-label="Entry props"') < html.index('id="entry-props-next"')
 
 
 def test_review_step_switches_primary_action_only_after_current_analysis() -> None:
@@ -49,5 +52,45 @@ renderEntryReviewOverview();
 assert.equal($('analyze-entry').hidden,true);
 assert.equal($('place-entry').hidden,false);
 assert.match($('entry-review-overview').innerHTML,/62.3% estimate/);
+'''
+    subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_trending_replacement_preserves_draft_until_confirmed() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required")
+    script = r'''
+const assert = require("node:assert/strict");
+const source = require("fs").readFileSync("web/static/app.js", "utf8");
+const original = Array.from({length: 6}, (_, i) => ({player: `Old ${i}`}));
+const selected = Array.from({length: 6}, (_, i) => ({player: `New ${i}`, platform: "PrizePicks"}));
+const state = {entryProps: original};
+const marketState = {trendingSelections: new Set(selected.keys()), trendingProps: selected};
+const fields = new Map();
+const $ = id => { if (!fields.has(id)) fields.set(id, {value: "old"}); return fields.get(id); };
+const entryPropFromFeed = prop => prop;
+const providerMaximumLegs = () => 6;
+const providerBaseMultiplier = () => 25;
+const syncEntryActionLabels = () => {};
+const setView = () => {};
+const renderEntryPropsFromAnalyzed = props => { state.entryProps = props; };
+let confirmed = false;
+const window = {
+  confirm: () => confirmed,
+  EdgeIQReadyNow: {planTransfer: (draft, props, limit) =>
+    draft.length + props.length > limit ? {error: "Draft full"} : {props: [...draft, ...props]}},
+};
+eval(source.slice(source.indexOf("function sendSelectedTrendingProps("), source.indexOf("function renderSportsbookSync(")) + `
+  sendSelectedTrendingProps();
+  assert.equal(state.entryProps, original);
+  sendSelectedTrendingProps(true);
+  assert.equal(state.entryProps, original);
+  confirmed = true;
+  sendSelectedTrendingProps(true);
+  assert.deepEqual(state.entryProps, selected);
+  assert.equal($("entry-mode").value, "paper");
+  assert.equal($("entry-payout-schedule").value, "");
+`);
 '''
     subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)

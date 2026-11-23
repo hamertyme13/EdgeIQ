@@ -331,7 +331,9 @@ def _serialize(row: SettlementAuditModel) -> dict:
             next_retry = game_time + timedelta(hours=delays.get(str(details.get("sport") or "").upper(), 4.0))
     elif retryable and row.attempted_at:
         attempted = row.attempted_at.replace(tzinfo=UTC) if row.attempted_at.tzinfo is None else row.attempted_at
-        delay_minutes = min(360, 15 * (2 ** max(0, int(row.attempt_count or 1) - 1)))
+        delay_minutes = details.get("automatic_retry_minutes") or min(
+            360, 15 * (2 ** min(6, max(0, int(row.attempt_count or 1) - 1))),
+        )
         next_retry = attempted + timedelta(minutes=delay_minutes)
     current = utc_now()
     current = current.replace(tzinfo=UTC) if current.tzinfo is None else current.astimezone(UTC)
@@ -390,10 +392,12 @@ def _blocking_reason(reason_code: str, message: str) -> str:
         "game_not_final": "The game has not been confirmed final yet.",
         "player_not_found": "The final-stat provider did not return a matching player.",
         "game_mismatch": "The saved matchup does not match the provider's final game.",
+        "offer_schedule_conflict": "Offer and schedule disagree. Confirm the original sportsbook event.",
+        "game_identity_missing": "The matchup or start time needs confirmation before automated retries.",
         "stat_unavailable": "The provider final does not contain this stat market.",
         "provider_unavailable": "The final-stat provider is temporarily unavailable.",
         "game_not_started": "The game has not started; no final result should exist yet.",
-        "official_final_not_available": "The official box score is not final or does not contain a matching player and stat yet.",
+        "official_final_not_available": "Final stat not found for this exact player, game, and market.",
         "official_final_retry_window_expired": "The automatic retry window ended without verified player-stat evidence.",
         "unsupported_settlement_path": "This market does not have a verified automatic settlement source.",
     }
@@ -435,7 +439,7 @@ def _resolution_action(row: SettlementAuditModel) -> dict:
     reason = str(row.reason_code or "").lower()
     if row.status == "verified":
         return {"code": "none", "label": "No action needed", "description": "This leg has verified final evidence."}
-    if reason == "game_not_started":
+    if reason in {"game_not_started", "game_not_final"}:
         return {"code": "wait", "label": "Wait for the game", "description": "EdgeIQ will begin checking after the expected completion window."}
     if reason == "official_final_not_available":
         return {"code": "retry", "label": "Retry automatically", "description": "No manual action is needed unless the retry window expires."}

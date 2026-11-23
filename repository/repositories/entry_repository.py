@@ -5,8 +5,10 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from analytics.card_outcome_audit import audit_card_outcomes
 from analytics.pickem_payouts import payout_schedule, settlement_return_multiplier
 from models.entry import Entry
 from models.stat_type import StatType
@@ -121,7 +123,12 @@ class EntryRepository:
             session.add(entry_model)
             session.flush()
 
-            for prop, identity in zip(entry.props, identities, strict=False):
+            try:
+                audit = json.loads(audit_snapshot or "{}")
+            except (TypeError, ValueError):
+                audit = {}
+            unconfirmed = set(audit.get("settlement_identity_unconfirmed", [])) if isinstance(audit, dict) else set()
+            for index, (prop, identity) in enumerate(zip(entry.props, identities, strict=False), start=1):
 
                 prop_model = EntryPropModel(
                     entry_id=entry_model.id,
@@ -165,6 +172,7 @@ class EntryRepository:
                     prop_model,
                     prop,
                     entry_model.payout_table_snapshot,
+                    quarantine=index in unconfirmed,
                 )
 
             session.commit()
@@ -614,6 +622,22 @@ class EntryRepository:
             session.commit()
 
     @staticmethod
+    def recent_settled_with_unresolved_legs(since: datetime, limit: int = 40) -> list[dict]:
+        EntryRepository._ensure_schema()
+        prop = EntryPropModel
+        unresolved = select(prop.id).where(
+            prop.entry_id == EntryModel.id,
+            or_(prop.final_status.is_(None), ~prop.final_status.in_(("played", "dnp")),
+                (prop.final_status == "played") & prop.actual.is_(None),
+                prop.final_source.is_(None), prop.final_source.in_(("", "unmatched", "projection_estimate"))),
+        ).exists()
+        with SessionLocal() as session:
+            rows = session.query(EntryModel).filter(
+                EntryModel.status == "Settled", EntryModel.settled_at >= since, unresolved,
+            ).order_by(EntryModel.settled_at.desc(), EntryModel.id.desc()).limit(limit).all()
+            return [EntryRepository._entry_dict(session, row) for row in rows]
+
+    @staticmethod
     def backfill_game_times(
         game_times: list[dict],
         pending_only: bool = False,
@@ -638,6 +662,10 @@ class EntryRepository:
                 query = query.filter((EntryPropModel.game_time.is_(None)) | (EntryPropModel.game_time == ""))
 
             for prop, entry in query.all():
+                if prop.offer_snapshot_id or (prop.provider_offer_id and prop.game_time):
+                    # Provider IDs and official schedule IDs are not interchangeable.
+                    # A generic team/matchup search cannot retarget an exact offer.
+                    continue
                 game_time = EntryRepository._matching_game_time(prop, indexed, getattr(entry, "placed_at", None))
                 if not game_time or prop.game_time == game_time:
                     continue
@@ -800,6 +828,18 @@ class EntryRepository:
         all_scored = [entry for entry, probability in evaluated if probability is not None]
         qualified = [entry for entry, probability in evaluated if probability is not None and probability >= 60.0]
         high_score = [entry for entry in entries if (EntryRepository._evaluated_card_score(entry) or 0) >= 90.0]
+        bounded_scores = defaultdict(list)
+        for entry in high_score:
+            if (EntryRepository._evaluated_card_score(entry) or 0) > 100:
+                continue
+            audit = entry.get("audit_snapshot") or {}
+            if isinstance(audit, str):
+                audit = json.loads(audit)
+            version = audit.get("score_version")
+            if not version:
+                family = "Generator rank" if audit.get("source") == "auto_paper_calibration" else "Saved card score"
+                version = f"{family} · {audit.get('model_version') or 'unversioned'}"
+            bounded_scores[str(version)].append(entry)
 
         def cohort(rows: list[dict]) -> dict:
             settled = [entry for entry in rows if entry.get("status") == "Settled"]
@@ -821,6 +861,9 @@ class EntryRepository:
             **cohort(qualified),
             "all_evaluated": cohort(all_scored),
             "high_edgeiq_score": cohort(high_score),
+            "high_score_by_version": {version: cohort(rows) for version, rows in sorted(bounded_scores.items())},
+            "high_score_out_of_scale": cohort([entry for entry in high_score if (EntryRepository._evaluated_card_score(entry) or 0) > 100]),
+            "outcome_audit": audit_card_outcomes([(entry, probability) for entry, probability in evaluated if probability is not None]),
             "minimum_card_probability": 60.0,
             "calibration_only": sum(1 for _, probability in evaluated if probability is not None and probability < 60.0),
             "probability_unavailable": sum(1 for _, probability in evaluated if probability is None),

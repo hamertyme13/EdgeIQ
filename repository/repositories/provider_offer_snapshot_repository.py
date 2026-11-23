@@ -3,18 +3,75 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import case
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from repository import database
+from repository.models.board_offer_observation_model import BoardOfferObservationModel
 from repository.models.provider_offer_snapshot_model import ProviderOfferSnapshotModel
-from services.offer_snapshot import OFFER_EVIDENCE_TTL, canonical_offer, observation_time, offer_fingerprint
+from services.offer_snapshot import OFFER_EVIDENCE_TTL, canonical_offer, observation_time, offer_fingerprint, parsed_utc
+from utils.entity_normalization import canonical_matchup_key
+
+_EASTERN = ZoneInfo("America/New_York")
 
 
 class ProviderOfferSnapshotRepository:
+    @staticmethod
+    def resolve_settlement_offer(offer: dict, direction: str, now: datetime) -> dict | None:
+        """Recover one exact archived offer; never choose among different events."""
+        requested_start = parsed_utc(offer["game_start"])
+        day = (requested_start or now).astimezone(_EASTERN).date()
+        lower = datetime.combine(day, datetime.min.time(), _EASTERN).astimezone(UTC)
+        upper = datetime.combine(day + timedelta(days=1), datetime.min.time(), _EASTERN).astimezone(UTC)
+        with database.SessionLocal() as session:
+            model = ProviderOfferSnapshotModel
+            query = session.query(model).filter_by(
+                provider=offer["provider"], player_key=offer["player_key"], sport=offer["sport"],
+                stat=offer["stat"], line=offer["line"], offer_type=offer["offer_type"],
+            ).filter(model.provider_offer_id != "", model.provider_player_id != "", model.first_observed_at <= now.isoformat())
+            for field in ("provider_offer_id", "provider_player_id", "provider_event_id"):
+                if offer[field]:
+                    query = query.filter(getattr(model, field) == offer[field])
+            if not offer["provider_offer_id"]:
+                query = query.filter(model.game_start >= lower.isoformat(), model.game_start < upper.isoformat())
+            rows = query.order_by(model.last_observed_at.desc()).limit(65).all()
+            if len(rows) == 65:
+                return None
+            requested_game = canonical_matchup_key(offer["game"])
+            matches = {}
+            for row in rows:
+                game = canonical_matchup_key(row.game)
+                start = parsed_utc(row.game_start)
+                if game.count("@") != 1 or not start or direction not in json.loads(row.allowed_directions or "[]"):
+                    continue
+                if not offer["provider_offer_id"] and (
+                    (requested_game.count("@") == 1 and requested_game != game)
+                    or (requested_start and requested_start != start)
+                ):
+                    continue
+                key = (row.provider_offer_id, row.provider_player_id, row.provider_event_id, game, start)
+                matches.setdefault(key, row)
+            if len(matches) != 1:
+                return None
+            row = next(iter(matches.values()))
+            observation = BoardOfferObservationModel
+            teams = {
+                team for (team,) in session.query(observation.team).filter_by(
+                    provider=row.provider, provider_offer_id=row.provider_offer_id,
+                    provider_player_id=row.provider_player_id, sport=row.sport, stat=row.stat, line=row.line,
+                    normalized_player_key=row.player_key,
+                ).filter(observation.team != "").distinct().limit(2)
+            }
+            return {
+                "offer_snapshot_id": row.snapshot_id, "provider_offer_id": row.provider_offer_id,
+                "provider_player_id": row.provider_player_id, "provider_event_id": row.provider_event_id,
+                "game": row.game, "game_time": row.game_start, "team": next(iter(teams)) if len(teams) == 1 else "",
+            }
+
     @staticmethod
     def capture_many(rows: list[dict]) -> list[dict]:
         if not rows:

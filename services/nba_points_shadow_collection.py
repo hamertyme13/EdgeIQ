@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections import Counter, defaultdict
 from contextlib import suppress
-from datetime import date
+from datetime import UTC, date, datetime
 from time import monotonic
 
 from analytics.probabilistic_forecast import forecast_prop
@@ -13,9 +13,10 @@ from data.providers.espn import fetch_game_times
 from repository.repositories.board_offer_repository import BoardOfferRepository
 from repository.repositories.final_stats_repository import _game_key
 from repository.repositories.model_rehabilitation_repository import ModelRehabilitationRepository
+from repository.repositories.nba_player_team_repository import recent_official_nba_teams
 from repository.repositories.team_history_repository import TeamHistoryRepository
 from services.game_team_features import NBA_DEFENSE_CONTEXT_VERSION, opponent_points_allowed_context
-from utils.entity_normalization import canonical_person_key
+from utils.entity_normalization import canonical_matchup_key, canonical_person_key
 from utils.time import iso_utc, utc_now
 
 _log = logging.getLogger(__name__)
@@ -49,6 +50,44 @@ def _screen_official_schedule(candidates: list[dict], games: list[dict] | None) 
     return accepted, len(candidates) - len(accepted)
 
 
+def screen_recent_player_teams(candidates: list[dict], history: dict[str, list[dict]]) -> tuple[list[dict], list[dict]]:
+    """Withhold only repeated, recent official evidence for a different team."""
+    accepted = []
+    held = []
+    for offer in candidates:
+        rows = history.get(canonical_person_key(offer.get("player")), [])
+        offered_team = canonical_matchup_key(offer.get("team"))
+        try:
+            captured = datetime.fromisoformat(str(offer["board_captured_at"]).replace("Z", "+00:00"))
+            captured = captured.replace(tzinfo=UTC) if captured.tzinfo is None else captured.astimezone(UTC)
+        except (KeyError, TypeError, ValueError):
+            accepted.append(offer)
+            continue
+        available: dict[str, set[str]] = defaultdict(set)
+        for row in rows:
+            imported = row.get("imported_at")
+            day = str(row.get("game_date") or "")
+            team = canonical_matchup_key(row.get("team"))
+            if not isinstance(imported, datetime) or not day or not team:
+                continue
+            imported = imported.replace(tzinfo=UTC) if imported.tzinfo is None else imported.astimezone(UTC)
+            if imported < captured:
+                available[day].add(team)
+        recent = sorted(available, reverse=True)[:3]
+        observed = set().union(*(available[day] for day in recent))
+        if offered_team and len(recent) >= 2 and len(observed) == 1 and offered_team not in observed:
+            held.append({
+                "board_observation_id": offer.get("board_observation_id"),
+                "reason": "recent_official_player_team_conflict",
+                "offered_team": offer.get("team"),
+                "official_team": next(iter(observed)),
+                "official_games": len(recent),
+            })
+        else:
+            accepted.append(offer)
+    return accepted, held
+
+
 def collect_nba_points_shadow(*, max_player_games: int = 250, max_runtime_seconds: int = 120) -> dict:
     board = BoardOfferRepository.nba_points_shadow_candidates()
     schedule_status = "verified"
@@ -58,6 +97,14 @@ def collect_nba_points_shadow(*, max_player_games: int = 250, max_runtime_second
         official_games = None
         schedule_status = "unavailable"
     candidates, excluded_unscheduled = _screen_official_schedule(board["candidates"], official_games)
+    try:
+        team_history = recent_official_nba_teams(date.fromisoformat(board["day"]), as_of=utc_now()) if candidates else {}
+        team_history_status = "available"
+    except Exception:
+        _log.exception("NBA player-team evidence unavailable; shadow candidates remain unverified")
+        team_history = {}
+        team_history_status = "unavailable"
+    candidates, team_conflicts = screen_recent_player_teams(candidates, team_history)
     budget = max(1, min(int(max_player_games), 500))
     runtime_budget = max(5, min(int(max_runtime_seconds), 150))
     started = monotonic()
@@ -151,7 +198,7 @@ def collect_nba_points_shadow(*, max_player_games: int = 250, max_runtime_second
         queued += result["queued"]
         created += result["created"]
     complete = (
-        bool(candidates) and not board["scan_limit_reached"]
+        bool(candidates or team_conflicts) and not board["scan_limit_reached"]
         and len(remaining) <= budget and failed == 0 and not timed_out
         and created == sum(len(rows) for rows in grouped.values())
     )
@@ -159,8 +206,12 @@ def collect_nba_points_shadow(*, max_player_games: int = 250, max_runtime_second
     return {
         "day": board["day"],
         "schedule_status": schedule_status,
+        "team_history_status": team_history_status,
         "excluded_unscheduled": excluded_unscheduled,
+        "held_player_team_conflicts": len(team_conflicts),
+        "player_team_conflict_examples": team_conflicts[:10],
         "status": (
+            "held_player_team_conflicts" if team_conflicts and not candidates else
             "captured" if complete else "partial" if candidates
             else "no_official_game_match" if excluded_unscheduled else "no_fresh_trackable_board"
         ),
@@ -176,6 +227,8 @@ def collect_nba_points_shadow(*, max_player_games: int = 250, max_runtime_second
         },
         "market_prior_verified_game_counts": dict(sorted(verified_game_counts.items())),
         "qualification_note": (
+            "Recent pre-capture official player-game evidence conflicts with the offered teams; the offers were held for review."
+            if team_conflicts and not candidates else
             "Archived provider matchups were absent from the official NBA schedule; no shadow forecasts were queued."
             if excluded_unscheduled and not candidates else
             "No fresh, trackable NBA Points board was available."

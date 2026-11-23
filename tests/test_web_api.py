@@ -286,6 +286,7 @@ def test_automatic_final_refresh_only_includes_due_recent_games(monkeypatch):
                 "game_time": "2026-07-28T12:00:00Z",
                 "actual": 20.0,
                 "final_status": "played",
+                    "final_source": "espn",
             },
         ],
     }]
@@ -365,6 +366,58 @@ def test_settlement_audit_labels_future_games_scheduled(monkeypatch):
     assert recorded["status"] == "scheduled"
     assert recorded["reason_code"] == "game_not_started"
     assert "has not started" in recorded["message"]
+
+
+def test_local_settlement_sweep_requires_every_verified_final_and_checks_persistence(monkeypatch):
+    calls = []
+    entries = [
+        {"id": 1, "props": [{"valid": True}, {"valid": True}]},
+        {"id": 2, "props": [{"valid": True}, {"valid": False}]},
+        {"id": 3, "props": [{"valid": True}]},
+    ]
+    monkeypatch.setattr(web_app, "_confirmed_final_stat_for_entry", lambda prop, entry: (
+        {"actual": 12, "status": "played", "source": "espn"} if prop["valid"] else None
+    ))
+    monkeypatch.setattr(web_app, "_check_entry_result", lambda entry, allow_estimates: (
+        calls.append((entry["id"], allow_estimates)) or {"settled": True}
+    ))
+    monkeypatch.setattr(web_app.EntryRepository, "get_by_id", lambda entry_id: {
+        "status": "Settled" if entry_id == 1 else "Pending",
+    })
+    assert web_app._settle_ready_pending_cards(entries) == [1]
+    assert calls == [(1, False), (3, False)]
+
+
+def test_settled_leg_retry_does_not_regrade_card_or_rewrite_verified_legs(monkeypatch):
+    stored = []
+    recorded = []
+    entry = {"id": 8, "status": "Settled", "result": "Loss", "props": [
+        {"player": "Verified DNP", "final_status": "dnp", "final_source": "espn", "actual": None},
+        {"player": "Unresolved"},
+    ]}
+    monkeypatch.setattr(web_app, "_entry_leg_final_snapshots", lambda card, allow_estimates: [
+        {**leg, "actual": 29, "result": "Win", "source": "espn"} for leg in card["props"]
+    ])
+    monkeypatch.setattr(web_app.EntryRepository, "store_partial_leg_results", lambda entry_id, legs: stored.extend(legs))
+    monkeypatch.setattr(web_app.ResearchEvidenceRepository, "record_outcome", lambda card: recorded.append(card))
+    report = web_app._backfill_settled_entry_leg_results([entry], unresolved_only=True)
+    assert [leg["result"] for leg in stored] == ["Unknown", "Win"]
+    assert recorded[0]["result"] == "Loss"
+    assert [leg["player"] for leg in recorded[0]["props"]] == ["Unresolved"]
+    assert report["provider_rows"] == 1
+
+
+def test_settlement_blocks_saved_date_that_conflicts_with_locked_offer(monkeypatch):
+    prop = {"offer_snapshot_id": "locked", "game": "CHI @ CGY", "game_time": "2026-11-24T00:30Z"}
+    monkeypatch.setattr(web_app.ProviderOfferSnapshotRepository, "get", lambda _: {
+        "game": "CHI @ CGY", "game_start": "2026-11-21T20:30:00+00:00",
+    })
+    assert web_app._confirmed_final_stat_for_entry(prop, {"id": 8}) is None
+    recorded = {}
+    monkeypatch.setattr(web_app.SettlementAuditRepository, "record", recorded.update)
+    web_app._record_settlement_audit({"id": 8}, prop, None, None, "Unknown", "unmatched", "unknown")
+    assert recorded["reason_code"] == "offer_schedule_conflict"
+    assert not web_app._settlement_offer_schedule_conflict({**prop, "game_time": "2026-11-21T15:30:00-05:00"})
 
 
 def test_entry_progress_does_not_refresh_providers_by_default(monkeypatch):
@@ -1531,6 +1584,8 @@ def test_generator_review_replaces_preliminary_grade_with_entry_analysis(monkeyp
     assert reviewed["action"] == "Pass"
     assert reviewed["entry"]["props"][0]["offer_snapshot_id"] == "offer-1"
     assert reviewed["entry"]["props"][0]["leg_recommendation_snapshot_id"] == "leg-1"
+    assert reviewed["entry"]["props"][0]["settlement_path_supported"] is False
+    assert "matchup is missing" in reviewed["entry"]["props"][0]["settlement_reason"]
 
 
 def test_generator_review_keeps_card_paper_only_when_evidence_capture_fails(monkeypatch):
@@ -1614,6 +1669,7 @@ def test_generator_game_picker_filters_cached_briefing_by_sport(monkeypatch):
     rows = web_app._generator_game_cached_props("PrizePicks", "WNBA")
 
     assert [row["player"] for row in rows] == ["WNBA Player"]
+    assert rows[0]["_generator_pool_source"] == "briefing_preview"
 
 
 def test_generator_game_picker_falls_back_to_all_sports_briefing(monkeypatch):
@@ -2230,6 +2286,8 @@ def test_generator_games_route_excludes_future_matchups(monkeypatch):
     ])
     payload = generator_games(sport="WNBA", platform="PrizePicks")
     assert [game["game"] for game in payload["games"]] == ["Aces vs Storm"]
+    assert payload["pool_source"] == "provider_cache"
+    assert payload["unlisted_offer_count"] == 1
 
 
 def test_builder_offers_route_uses_cached_board_without_provider_refresh(monkeypatch):
@@ -2692,6 +2750,13 @@ def test_web_entry_analysis_auto_projects_missing_projection():
 @pytest.mark.parametrize("entry_mode", ["paper", "real"])
 def test_analyzed_entry_can_be_saved_without_losing_leg_context(monkeypatch, entry_mode):
     saved = []
+    cache_key = f"PrizePicks:{web_app._platform_fetcher_cache_token('PrizePicks')}"
+    monkeypatch.setattr(web_app, "_PROP_FETCH_CACHE", {
+        cache_key: (web_app.time.monotonic() + 60, [
+            {"player": "Workflow A", "league": "WNBA", "platform": "PrizePicks",
+             "stat": "Points", "line": 12.5, "game_time": _today_game_time()},
+        ]),
+    })
     monkeypatch.setattr(web_app, "_end_to_end_placement_blocks", lambda payload: [])
     monkeypatch.setattr(web_app, "_generated_entry_day_blocks", lambda payload: [])
     monkeypatch.setattr(web_app, "_loss_protection_payload", lambda: {"active": False})
@@ -2721,6 +2786,16 @@ def test_analyzed_entry_can_be_saved_without_losing_leg_context(monkeypatch, ent
     assert placed["id"] == 818
     assert placed["entry_mode"] == entry_mode
     assert [prop.provider_offer_id for prop in saved[0][0].props] == ["offer-a", "offer-b"]
+
+
+def test_cached_props_falls_back_when_scoped_cache_expires(monkeypatch):
+    now = web_app.time.monotonic()
+    key = f"Sleeper:{web_app._platform_fetcher_cache_token('Sleeper')}"
+    monkeypatch.setattr(web_app, "_PROP_FETCH_CACHE", {
+        key: (now + 60, [{"player": "Fresh", "league": "NBA"}, {"player": "Other", "league": "NFL"}]),
+        f"{key}:NBA": (now - 60, [{"player": "Expired", "league": "NBA"}]),
+    })
+    assert [row["player"] for row in web_app._cached_props("Sleeper", "NBA")] == ["Fresh"]
 
 
 def test_web_entry_analysis_uses_espn_history_for_auto_projection(monkeypatch):
@@ -3867,6 +3942,54 @@ def test_ai_parlay_chat_parses_risk_and_confirmation_intent():
     assert request["leg_count"] == 2
     assert request["risk_profile"] == "safe"
     assert request["confirmed_only"] is True
+
+
+def test_ai_parlay_chat_preserves_confirmed_direction_and_size(monkeypatch):
+    calls = []
+
+    def search(platform, request, relaxed=False):
+        calls.append((platform, request["leg_count"], request["direction_filter"], relaxed))
+        return [], {"source": "confirmed_props"}
+
+    monkeypatch.setattr(web_app, "_parlay_chat_suggestions", search)
+    result = ai_parlay_chat(ParlayChatPayload(
+        message="Confirmed 8-leg NBA card, only Unders.", platform="Underdog",
+    ))
+    assert calls == [("Underdog", 8, "Under", False)]
+    assert result["suggestion"] is None
+    assert "No card met" in result["message"]
+
+    result = ai_parlay_chat(ParlayChatPayload(
+        message="8-leg NBA card", platform="PrizePicks",
+    ))
+    assert result["search"]["invalid_request"]
+    assert "2 to 6 legs" in result["message"]
+    assert len(calls) == 1
+
+
+def test_ai_parlay_chat_scopes_offers_before_optimization(monkeypatch):
+    standard = {"player": "A", "league": "NBA", "game": "BOS @ NYK", "game_time": _today_game_time()}
+    from web.application.recommendation_service import _generator_game_key
+
+    monkeypatch.setattr(web_app, "_props_by_platform", lambda platform: [(platform, [
+        standard, {**standard, "line_offer_type": "goblin"},
+        {**standard, "adjusted_odds": True}, {**standard, "game": "LAL @ GSW"},
+    ])])
+    calls = []
+    monkeypatch.setattr(web_app, "_optimized_entries", lambda *args, **kwargs: calls.append(kwargs) or [])
+    body = ai_parlay_chat(ParlayChatPayload(
+        message="3-leg NBA card with standard lines, only Overs",
+        game_keys=[_generator_game_key(standard)],
+    ))
+    assert len(calls) == 1
+    assert calls[0]["platform_props"] == [("PrizePicks", [standard])]
+    assert calls[0]["direction_filter"] == "Over"
+    assert body["search"]["filtered_offer_count"] == 1
+    assert "Add a selected game" in body["message"]
+
+    unresolved = ai_parlay_chat(ParlayChatPayload(message="Build a card from the two late games"))
+    assert unresolved["search"]["requires_game_selection"]
+    assert len(calls) == 1
 
 
 def test_ai_parlay_chat_falls_back_when_openai_request_errors(monkeypatch):
@@ -5724,8 +5847,9 @@ def test_compact_grading_report_omits_heavy_detail(monkeypatch):
             "id": entry["id"],
             "tracker_status": "waiting",
             "next_game_time_label": "Tonight",
+            "settlement_sla": {"overdue_legs": 1},
             "time_groups": [{"large": "payload"}],
-            "legs": [{"player": "A", "status": "scheduled", "timeline_label": "Starts tonight", "large": "payload"}],
+            "legs": [{"player": "A", "status": "scheduled", "timeline_status": "scheduled", "timeline_label": "Starts tonight", "large": "payload"}],
         },
     )
     monkeypatch.setattr(web_app, "clv_report", lambda: {
@@ -5745,7 +5869,8 @@ def test_compact_grading_report_omits_heavy_detail(monkeypatch):
         "id": 9,
         "status": "waiting",
         "timeline_label": "Tonight",
-        "legs": [{"player": "A", "status": "scheduled", "timeline_label": "Starts tonight"}],
+        "overdue_legs": 1,
+        "legs": [{"player": "A", "status": "scheduled", "timeline_status": "scheduled", "timeline_label": "Starts tonight"}],
     }]
 
 

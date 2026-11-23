@@ -23,7 +23,7 @@ def _market_key(row: dict) -> tuple[str, str, str, str, str]:
 
 def _line(row: dict) -> float | None:
     try:
-        value = float(row.get("line"))
+        value = float(str(row.get("line")))
     except (TypeError, ValueError, OverflowError):
         return None
     return value if math.isfinite(value) else None
@@ -64,14 +64,14 @@ def attach_discounted_options(
         direction = str(prop.get("direction") or "").title()
         if direction not in {"Over", "Under"}:
             continue
-        candidates = [offer for offer in by_market.get(_market_key(prop), [])
-                      if direction in (offer.get("allowed_directions") or ["Over", "Under"])
-                      and ((direction == "Over" and _line(offer) < standard_line)
-                           or (direction == "Under" and _line(offer) > standard_line))]
+        candidates = [(offer, line) for offer in by_market.get(_market_key(prop), [])
+                      if (line := _line(offer)) is not None
+                      and direction in (offer.get("allowed_directions") or ["Over", "Under"])
+                      and ((direction == "Over" and line < standard_line)
+                           or (direction == "Under" and line > standard_line))]
         if not candidates:
             continue
-        alternate = min(candidates, key=lambda offer: abs(_line(offer) - standard_line))
-        discounted_line = _line(alternate)
+        alternate, discounted_line = min(candidates, key=lambda candidate: abs(candidate[1] - standard_line))
         probability = None
         forecast = _forecast(prop)
         if forecast:

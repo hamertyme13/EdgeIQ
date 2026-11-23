@@ -200,7 +200,10 @@ class BackgroundJobManager:
             job = self._jobs[job_id]
             if job["status"] not in {"canceling", "canceled"}:
                 job["status"] = "running"
-            job["progress"] = max(int(job["progress"]), min(99, max(0, int(progress))))
+            previous = int(job["progress"])
+            job["progress"] = max(previous, min(99, max(0, int(progress))))
+            if job["progress"] > previous:
+                job["progress_updated_at"] = _now()
             job["phase"] = phase
             job["_heartbeat_at"] = _now()
             self._persist_locked(job_id)

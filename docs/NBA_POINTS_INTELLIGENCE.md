@@ -581,3 +581,39 @@ points only with at least five complete pregame games. These are descriptive
 team-level matchup inputs, not positional defense, player-specific causation,
 or a production forecast adjustment. The evidence version triggers one bounded
 seven-day backfill; existing forecast snapshots are not rewritten.
+
+## November 14 exact-final recovery and release gate
+
+A read-only preview found 43 exact ESPN player/game/date Points finals among the
+November 13 pending board cohort. Those 43 finals were imported, and the
+existing verified shadow-settlement path settled 43 forecasts without errors.
+Thirty-five past-due shadows remain pending. Missing official player rows are
+not assigned zero points, DNP, or a loss without independent availability
+evidence.
+
+The current opportunity-aware board version has 85 settled paired forecasts
+across six dates. Its later-game holdout has 26 offers across two dates:
+forecast MAE 4.832, recent-five mean MAE 4.731, and exact-line MAE 4.019.
+These are descriptive same-offer points errors, not profitability measures.
+The later-game sample is too small for the paired date-block uncertainty gate,
+and neither minutes nor shot-volume challenger has a validated exact-line
+probability. The Research validation view now lists release blockers explicitly;
+no challenger promotion or EV claim follows from these results.
+
+Position-specific defense and quantified injury/lineup effects still need a
+licensed, timestamped pregame source and chronological evaluation. The existing
+team defense, pace, shooting, and verified injury-status context remain
+descriptive and are not silently converted into player-level adjustments.
+Provider-specific DFS payout evidence is still required before labeling any
+NBA Points entry as positive EV. Hosted and physical-phone Research validation
+remain outstanding.
+
+The next prospective board cohort now checks recent official ESPN Points
+player-team evidence captured before each archived offer. When at least two
+recent official games consistently name a different team, the shadow offer is
+held with an observation ID and explicit reason rather than forecast or
+silently discarded. Sparse histories and possible trades are not rejected.
+Team agreement must span distinct game dates; repeated rows from one game
+cannot supply the required corroboration, and conflicting teams prevent a hold.
+This is a collection-quality screen, not proof of roster membership; it does
+not change settled outcomes or remove provider observations from the archive.

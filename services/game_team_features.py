@@ -182,7 +182,7 @@ def _nba_defense_comparison(opponent: str, games: list[dict]) -> dict:
         rows = _team_rows(team, games)
         if len(rows) >= 5:
             averages[team] = mean(_points_against(row, team) for row in rows[:10])
-    result = {
+    result: dict = {
         "defensive_rank": None, "advantage_score": None, "bottom_ten_defense": None,
         "league_average": None,
         "ranked_teams": len(averages), "minimum_team_games": 5,
@@ -207,7 +207,7 @@ def _nba_defense_comparison(opponent: str, games: list[dict]) -> dict:
     result["league_average"] = round(mean(averages.values()), 1)
     # A partial league sample cannot establish an NBA-wide bottom-ten label.
     if len(averages) == 30:
-        result["bottom_ten_defense"] = result["defensive_rank"] >= 21
+        result["bottom_ten_defense"] = lower + 1 >= 21
     return result
 
 

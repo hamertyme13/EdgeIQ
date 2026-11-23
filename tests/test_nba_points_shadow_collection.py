@@ -21,6 +21,7 @@ def test_schedule_screen_rejects_only_a_contradictory_matchup():
 @pytest.fixture(autouse=True)
 def empty_captured_cohort(monkeypatch):
     monkeypatch.setattr(collection, "fetch_game_times", lambda _sport, _day: [{"game": "BOS @ NYK"}])
+    monkeypatch.setattr(collection, "recent_official_nba_teams", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(
         collection.ModelRehabilitationRepository,
         "nba_points_board_captured_player_games", lambda _day: set(),
@@ -215,6 +216,44 @@ def test_empty_fresh_board_is_reported_as_incomplete(monkeypatch):
     assert collection.needs_pregame_retry(result, 21) is True
     assert collection.needs_pregame_retry(result, 22) is False
     assert collection.needs_pregame_retry({"complete": True}, 9) is False
+
+
+def test_conflicting_official_team_holds_shadow_offer_without_forecast(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    captured = datetime(2026, 10, 24, 12, tzinfo=UTC)
+    monkeypatch.setattr(collection.BoardOfferRepository, "nba_points_shadow_candidates", lambda: {
+        "candidates": [{
+            "player": "Example Player", "team": "BOS", "game": "BOS @ NYK", "line": 20.5,
+            "game_time": "2026-10-24T23:00:00Z", "board_observation_id": 7,
+            "board_captured_at": captured.isoformat(),
+        }],
+        "day": "2026-10-24", "scan_limit_reached": False,
+    })
+    monkeypatch.setattr(collection, "recent_official_nba_teams", lambda *_args, **_kwargs: {
+        "exampleplayer": [
+            {"team": "NYK", "game_date": "2026-10-22", "imported_at": captured - timedelta(days=1)},
+            {"team": "NYK", "game_date": "2026-10-20", "imported_at": captured - timedelta(days=2)},
+        ],
+    })
+    monkeypatch.setattr(collection, "forecast_prop", lambda *_args, **_kwargs: pytest.fail("Held offer was forecast"))
+
+    result = collection.collect_nba_points_shadow()
+
+    assert result["status"] == "held_player_team_conflicts"
+    assert result["held_player_team_conflicts"] == 1
+    assert result["player_team_conflict_examples"][0]["board_observation_id"] == 7
+    assert result["complete"] is True
+
+
+def test_team_screen_does_not_count_duplicate_games_or_post_capture_evidence():
+    from datetime import UTC, datetime, timedelta
+
+    captured = datetime(2026, 10, 24, 12, tzinfo=UTC)
+    offer = {"player": "Example Player", "team": "BOS", "board_captured_at": captured.isoformat()}
+    prior = {"team": "NYK", "game_date": "2026-10-22", "imported_at": captured - timedelta(days=1)}
+    late = {**prior, "game_date": "2026-10-21", "imported_at": captured + timedelta(hours=1)}
+    assert collection.screen_recent_player_teams([offer], {"exampleplayer": [prior, prior, late]}) == ([offer], [])
 
 
 def test_collection_stops_at_runtime_budget_without_claiming_complete(monkeypatch):

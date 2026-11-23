@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from analytics.game_features import prop_opportunity_context
@@ -18,25 +18,57 @@ from services.game_intelligence import _game_on_day, latest_slate_predictions, p
 from utils.entity_normalization import canonical_matchup_key
 from web.schemas.games import GamePropContextPayload
 
+_GAME_TEAM_ALIASES = {
+    "LACLIPPERS": "LOSANGELESCLIPPERS",
+    "LALAKERS": "LOSANGELESLAKERS",
+    "NYKNICKS": "NEWYORKKNICKS",
+}
+
+
+def _game_identity(game: dict) -> tuple[str, str]:
+    matchup = canonical_matchup_key(
+        f"{game.get('away_team')} @ {game.get('home_team')}"
+        if game.get("away_team") and game.get("home_team") else game.get("game"),
+        _GAME_TEAM_ALIASES,
+    )
+    start = game.get("game_start") or game.get("game_time")
+    try:
+        minute = datetime.fromisoformat(str(start).replace("Z", "+00:00")).astimezone(
+            ZoneInfo("America/New_York")
+        ).isoformat(timespec="minutes") if start else ""
+    except ValueError:
+        minute = ""
+    return matchup, minute
+
+
+def _same_game_start(predicted: str, scheduled: str) -> bool:
+    if not predicted or not scheduled:
+        return True
+    return abs(datetime.fromisoformat(predicted) - datetime.fromisoformat(scheduled)) <= timedelta(hours=2)
+
 
 def slate_payload(sport: str, refresh: bool) -> dict:
     game_day = datetime.now(ZoneInfo("America/New_York")).date()
     rows = predict_slate(sport, persist=True, game_day=game_day) if refresh else latest_slate_predictions(sport, 100, game_day=game_day)
     schedule: list[dict] = []
     schedule_status = "available"
-    predicted_matchups = {
-        canonical_matchup_key((row.get("champion") or row.get("challenger") or row).get("game"))
-        for row in rows
-    }
+    predicted_games = [_game_identity(row.get("champion") or row.get("challenger") or row) for row in rows]
+    predicted_by_matchup: dict[str, list[str]] = {}
+    for matchup, start in predicted_games:
+        if matchup:
+            predicted_by_matchup.setdefault(matchup, []).append(start)
     try:
-        schedule = [
-            row for row in fetch_game_times(sport, game_day)
-            if _game_on_day(row.get("game_time"), game_day)
-            and canonical_matchup_key(
-                f"{row.get('away_team')} @ {row.get('home_team')}"
-                if row.get("away_team") and row.get("home_team") else row.get("game")
-            ) not in predicted_matchups
-        ]
+        seen_games = set(predicted_games)
+        for row in fetch_game_times(sport, game_day):
+            if not _game_on_day(row.get("game_time"), game_day):
+                continue
+            matchup, start = _game_identity(row)
+            predicted_starts = predicted_by_matchup.get(matchup, [])
+            # Feeds can move a kickoff slightly; preserve separate same-team games hours apart.
+            already_predicted = any(_same_game_start(predicted, start) for predicted in predicted_starts)
+            if matchup and not already_predicted and (matchup, start) not in seen_games:
+                schedule.append(row)
+                seen_games.add((matchup, start))
     except (RuntimeError, ValueError, OSError):
         schedule_status = "unavailable"
     return {

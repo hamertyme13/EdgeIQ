@@ -1,4 +1,6 @@
-from analytics.probabilistic_forecast import forecast_prop
+import pytest
+
+from analytics.probabilistic_forecast import _league_stat_policy, _opportunity_walk_forward_validation, forecast_prop
 
 
 def _history(values):
@@ -11,6 +13,19 @@ def _history(values):
         }
         for index, value in enumerate(values)
     ]
+
+
+@pytest.mark.parametrize(("sport", "stat", "workload"), [
+    ("NFL", "Passing Yards", "pass_attempts"),
+    ("NCAAF", "Rushing Yards", "carries"),
+    ("MLB", "Pitcher Strikeouts", "batters_faced"),
+    ("NHL", "Shots on Goal", "time_on_ice"),
+])
+def test_workload_validation_compares_same_games_and_excludes_same_day(sport, stat, workload):
+    rows = [{"game_date": f"2026-06-{day:02d}", "actual": 10, workload: 20} for day in range(5, 0, -1)]
+    rows[:0] = [{"game_date": "2026-06-06", "actual": actual, workload: 20} for actual in (20, 40)]
+    result = _opportunity_walk_forward_validation(rows, _league_stat_policy(sport, stat))
+    assert (result["samples"], result["mae"], result["recent_five_mae"]) == (2, 20, 20)
 
 
 def test_forecast_uses_verified_history_distribution_for_both_sides() -> None:
@@ -287,6 +302,11 @@ def test_forecast_uses_small_opponent_sample_with_shrinkage() -> None:
     assert result.features["opponent_projection_delta"] > 0
     assert result.features["opponent_hit_rate"] == 100.0
     assert result.features["opponent_average_difference"] > 0
+    shadow = result.features["matchup_projection_shadow"]
+    assert shadow["base_projection"] == result.projection
+    assert result.projection < shadow["adjusted_projection"] < result.features["opponent_mean"]
+    assert shadow["games"] == 2
+    assert shadow["applied_to_projection"] is False
 
 
 def test_forecast_deduplicates_alias_rows_for_the_same_game() -> None:

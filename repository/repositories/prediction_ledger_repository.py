@@ -23,7 +23,7 @@ class PredictionLedgerRepository:
         PredictionLedgerRepository._schema_ready = True
 
     @staticmethod
-    def record(session, entry: EntryModel, prop: EntryPropModel, domain_prop, payout_snapshot: str) -> None:
+    def record(session, entry: EntryModel, prop: EntryPropModel, domain_prop, payout_snapshot: str, *, quarantine: bool = False) -> None:
         payload = _prop_payload(prop)
         existing = session.query(PredictionRecordModel).filter_by(entry_prop_id=prop.id).first()
         if existing is not None:
@@ -52,7 +52,7 @@ class PredictionLedgerRepository:
             feature_as_of=str(getattr(domain_prop, "feature_as_of", "") or ""),
             feature_snapshot=json.dumps(snapshot, sort_keys=True),
             payout_snapshot=payout_snapshot or "",
-            legacy_quarantined=False,
+            legacy_quarantined=quarantine,
         ))
 
     @staticmethod

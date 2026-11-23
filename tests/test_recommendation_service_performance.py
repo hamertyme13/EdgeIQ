@@ -298,6 +298,29 @@ def test_entry_generator_prefers_fresh_briefing_snapshot() -> None:
     assert result["performance"]["source"] == "daily_briefing_snapshot"
 
 
+def test_entry_generator_broadens_a_briefing_that_can_build_only_one_distinct_card():
+    board = [
+        {"platform": "PrizePicks", "player": f"Player {i}", "sport": "NBA", "stat": "Points", "line": 10.5}
+        for i in range(12)
+    ]
+    seen = []
+
+    def suggest(rows, *args, **kwargs):
+        seen.append((len(rows), kwargs["candidate_pool_limit"]))
+        return [{"entry": {"props": rows[:3]}}, {"entry": {"props": rows[3:6]}}]
+
+    result = entry_suggestions_payload(
+        "NBA", "PrizePicks", 3, canonical_platform=lambda value: value,
+        entry_platforms={"PrizePicks"}, cached_briefing=lambda *args: {"top_opportunities": board[:3]},
+        fetch_props=lambda *args: board, props_by_platform=lambda platform, rows: [(platform, rows)],
+        mixed_risk=lambda *args: [], suggest=suggest, serialize_suggestion=lambda value: value,
+        prefer_broad_pool=True,
+    )
+    assert seen == [(12, 15)]
+    assert result["diversification"]["unique_players"] == 6
+    assert result["diversification"]["reused_props"] == 0
+
+
 def test_entry_generator_retries_live_board_when_briefing_cannot_build_card() -> None:
     calls = {"fetch": 0, "suggest": 0}
     briefing_props = [

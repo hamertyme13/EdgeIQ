@@ -129,6 +129,7 @@ def place_entry_payload(
     audit_snapshot: Callable[[Any, EntryPayload, dict, list[str]], dict],
     save_entry: Callable[..., int] | None = None,
     validate_evidence: Callable[[EntryPayload], dict] | None = None,
+    lock_settlement_offers: Callable[[EntryPayload], list[int]] | None = None,
 ) -> dict:
     if save_entry is None:
         from repository.repositories.entry_repository import EntryRepository as _ER
@@ -140,6 +141,9 @@ def place_entry_payload(
             400,
             "Enter an amount wagered before placing the entry.",
         )
+    if evidence is not None and not evidence["valid"]:
+        raise EntryCreationError(409, evidence["invalidations"][0])
+    unconfirmed = lock_settlement_offers(payload) if lock_settlement_offers else []
     protection = loss_protection()
     day_blocks = generation_day_blocks(payload)
     if day_blocks:
@@ -151,8 +155,6 @@ def place_entry_payload(
             "Entry cannot be tracked automatically: " + verification_warnings[0],
         )
     if evidence is not None:
-        if not evidence["valid"]:
-            raise EntryCreationError(409, evidence["invalidations"][0])
         for prop, leg in zip(payload.props, evidence["legs"], strict=True):
             if leg["recommendation_verified"]:
                 authoritative = leg["authoritative_recommendation"]
@@ -168,6 +170,12 @@ def place_entry_payload(
             payload.recommended_by_app = False
     entry = entry_from_payload(payload)
     analysis = analyze_entry(entry, payload)
+    if unconfirmed:
+        analysis["settlement_identity_unconfirmed"] = unconfirmed
+        verification_warnings = [*verification_warnings, *(
+            f"Leg {index}: Needs matchup confirmation. No exact offer could be verified."
+            for index in unconfirmed
+        )]
     if evidence is not None:
         analysis["evidence_validation"] = evidence
     release = analysis.get("release_verdict") or {}

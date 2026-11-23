@@ -223,18 +223,31 @@ def _chronological_board_holdout(rows: list[dict]) -> dict:
     paired_minutes = [row for row in later if row["minutes_shadow_projection"] is not None]
     paired_shot_volume = [row for row in later if row["shot_volume_shadow_projection"] is not None]
     forecast_metrics = _metrics(later)
+    first_holdout_prediction = min(_time(row["predicted_at"]) for row in later)
+    earlier = [
+        row for row in rows
+        if row["game_date"] < cutoff and _time(row["settled_at"]) < first_holdout_prediction
+    ]
+    # Fit the constant-rate benchmark only on the earlier dates.
+    prior_rate = sum(row["result"] == "Win" for row in earlier) / len(earlier) if earlier else None
+    prior_brier = (
+        round(sum((prior_rate - (row["result"] == "Win")) ** 2 for row in later) / len(later), 4)
+        if prior_rate is not None else None
+    )
     line_metrics = _baseline(later, "line")
     mae_difference = round(forecast_metrics["mae"] - line_metrics["mae"], 3)
-    shadow_uncertainty = {
-        name: {
-            baseline: paired_error_evidence(later, candidate, baseline)
+    shadow_uncertainty = {}
+    for name, candidate, eligible in (
+        ("minutes", "minutes_shadow_projection", paired_minutes),
+        ("shot_volume", "shot_volume_shadow_projection", paired_shot_volume),
+    ):
+        common = [row for row in eligible if row.get("recent_5_mean") is not None]
+        shadow_uncertainty[name] = {
+            baseline: paired_error_evidence(common, candidate, baseline)
             for baseline in ("projection", "recent_5_mean", "line")
         }
-        for name, candidate in (
-            ("minutes", "minutes_shadow_projection"),
-            ("shot_volume", "shot_volume_shadow_projection"),
-        )
-    }
+
+
     return {
         "status": "exploratory_holdout",
         "board_samples": len(rows), "game_dates": len(dates),
@@ -243,12 +256,21 @@ def _chronological_board_holdout(rows: list[dict]) -> dict:
         "earlier_samples": len(rows) - len(later),
         "later_samples": len(later),
         "forecast": forecast_metrics,
+        "probability_benchmarks": {
+            "samples": len(later),
+            "forecast_brier": forecast_metrics["brier"],
+            "coin_flip_brier": 0.25,
+            "earlier_sample_count": len(earlier),
+            "earlier_hit_rate": round(prior_rate * 100, 1) if prior_rate is not None else None,
+            "earlier_hit_rate_brier": prior_brier,
+        },
         "forecast_vs_exact_line": {
             "status": "line_lower_error" if mae_difference > 0 else "forecast_lower_error" if mae_difference < 0 else "equal_error",
             "mae_difference_points": mae_difference,
             "note": "Same later-game offers. Projection error only; the line is not a market win probability.",
         },
         "forecast_vs_exact_line_uncertainty": paired_error_evidence(later, "projection", "line"),
+        "matchup_shadow_vs_base": paired_error_evidence(later, "matchup_shadow_projection", "projection"),
         "later_game_calibration_buckets": _confidence_buckets(later),
         "observed_range_audit": observed_range_audit(later),
         "exact_line": line_metrics,
@@ -269,6 +291,34 @@ def _chronological_board_holdout(rows: list[dict]) -> dict:
         "promotion_ready": False,
         "reason": "Later-game board evidence is descriptive; neither challenger has a validated exact-line probability.",
     }
+
+
+def nba_points_release_gate(versions: list[dict]) -> dict:
+    """Keep NBA Points challengers in research until paired later-game evidence is decisive."""
+    candidates = [row for row in versions if "opportunity-aware-distribution" in row.get("model_version", "")]
+    if not candidates:
+        return {"status": "research_only", "model_version": None,
+                "blockers": ["No settled opportunity-aware NBA Points board cohort is available."]}
+    candidate = max(candidates, key=lambda row: row.get("last_game") or "")
+    holdout = candidate.get("chronological_board_holdout") or {}
+    blockers = []
+    later_samples = holdout.get("later_samples", 0)
+    if holdout.get("status") != "exploratory_holdout" or holdout.get("later_samples", 0) < 30:
+        blockers.append(f"At least 30 import-verified later-game board outcomes are needed ({later_samples}/30).")
+    comparisons = holdout.get("shadow_uncertainty") or {}
+    if not any(
+        all(
+            (interval := (comparison.get(baseline) or {}).get("date_block_interval_95"))
+            and (interval[0] or 0) > 0
+            for baseline in ("line", "projection", "recent_5_mean")
+        )
+        for comparison in comparisons.values()
+    ):
+        blockers.append("No challenger has demonstrated lower points error than the current forecast, exact line, and recent-five average on the same later-game offers.")
+    blockers.append("Challenger exact-line probabilities have not been calibrated and validated on later games.")
+    blockers.append("Exact provider payout evidence is not available for a verified EV claim.")
+    return {"status": "research_only", "model_version": candidate["model_version"],
+            "later_samples": later_samples, "blockers": blockers}
 
 
 def evaluate_nba_points_predictions(rows: list[dict]) -> dict:
@@ -295,6 +345,15 @@ def evaluate_nba_points_predictions(rows: list[dict]) -> dict:
         snapshot = row["feature_snapshot"]
         features = snapshot.get("features") or {}
         provenance = features.get("nba_points_history_provenance")
+        matchup_shadow = features.get("matchup_projection_shadow") or {}
+        matchup_projection = (
+            _number(matchup_shadow.get("adjusted_projection"))
+            if isinstance(matchup_shadow, dict)
+            and matchup_shadow.get("model_version") == "head-to-head-shrinkage-shadow-v1"
+            and matchup_shadow.get("applied_to_projection") is False
+            and _number(matchup_shadow.get("base_projection")) == float(row["projection"])
+            else None
+        )
         evaluated = {
             **row,
             "actual": float(row["actual"]),
@@ -304,6 +363,7 @@ def evaluate_nba_points_predictions(rows: list[dict]) -> dict:
             "recent_5_mean": _number(features.get("recent_5_mean")),
             "minutes_shadow_projection": _locked_minutes_projection(features),
             "shot_volume_shadow_projection": _locked_shot_volume_projection(features),
+            "matchup_shadow_projection": matchup_projection,
             "matchup_indicator": _locked_defense_score(features, row),
             "observed_range": locked_observed_range(snapshot),
             "verified_games": _number(features.get("verified_games")),
@@ -515,6 +575,7 @@ def evaluate_nba_points_predictions(rows: list[dict]) -> dict:
                 "The NBA points challenger has no paired, locked pregame outcomes yet; it cannot be promoted from this report."
             ),
         },
+        "release_gate": nba_points_release_gate(versions),
         "ev": None,
         "note": "Read-only chronological evaluation. The same settled offers are used for model and line baselines; market line is not a no-vig probability.",
     }

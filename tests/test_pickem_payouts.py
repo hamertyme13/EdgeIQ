@@ -17,6 +17,15 @@ def test_prizepicks_flex_expected_value_includes_partial_payouts():
     assert result["payouts"] == {"3": 3.0, "2": 1.0}
     assert result["expected_return"] == 1.08
     assert result["expected_value"] == 8.0
+    assert result["break_even_all_hit_multiplier"] is None
+
+
+def test_break_even_all_hit_multiplier_is_independent_of_quoted_payout():
+    result = payout_analysis([0.5, 0.5], "PrizePicks", displayed_multiplier=3.0)
+    assert result["all_hit_probability"] == 25.0
+    assert result["break_even_all_hit_multiplier"] == 4.0
+    assert result["expected_value"] == -25.0
+    assert payout_analysis([], "PrizePicks")["break_even_all_hit_multiplier"] is None
 
 
 def test_prizepicks_two_pick_flex_uses_published_partial_payout():

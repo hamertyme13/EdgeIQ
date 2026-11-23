@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from math import isfinite
 from statistics import mean
@@ -49,13 +49,13 @@ def eligible_cases(rows: list[dict], *, limit: int = 12) -> list[dict]:
             continue
         valid.append(row)
     valid.sort(key=lambda row: (_utc(row["predicted_at"]), str(row.get("id") or "")))
-    independent = {}
+    independent: dict[str, dict] = {}
     for row in valid:
         independent.setdefault(row["independent_market_key"], row)
     by_sport: dict[str, list[dict]] = defaultdict(list)
     for row in reversed(list(independent.values())):
         by_sport[str(row.get("sport") or "Unknown")].append(row)
-    chosen = []
+    chosen: list[dict] = []
     cap = max(1, min(limit, 50))
     while len(chosen) < cap and any(by_sport.values()):
         for sport in sorted(by_sport):
@@ -63,7 +63,7 @@ def eligible_cases(rows: list[dict], *, limit: int = 12) -> list[dict]:
                 chosen.append(by_sport[sport].pop(0))
                 if len(chosen) == cap:
                     break
-    return sorted(chosen, key=lambda row: _utc(row["predicted_at"]))
+    return sorted(chosen, key=lambda row: _utc(row["predicted_at"]) or datetime.min.replace(tzinfo=UTC))
 
 
 def pregame_bundle(row: dict) -> dict:

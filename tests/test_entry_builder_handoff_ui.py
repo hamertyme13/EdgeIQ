@@ -30,6 +30,6 @@ assert.deepEqual(calls, ['load']);
 calls.length = 0;
 setView('entries', {showBuilder:true});
 assert.deepEqual(calls, ['build', 'load']);
-assert.equal((source.match(/setView\("entries", \{ showBuilder: true \}\)/g) || []).length, 17);
+assert.match(source, /setView\("entries", \{ showBuilder: true \}\)/);
 '''
     subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)

@@ -458,6 +458,25 @@ def test_nba_board_settlement_rotates_past_unresolved_older_games(tmp_path, monk
         assert rows["Verified Player"].status == "Win"
 
 
+def test_workload_shadow_waits_for_exact_final_and_only_settles_once(tmp_path, monkeypatch):
+    sessions = _isolated_database(tmp_path, monkeypatch)
+    base = {"player": "Runner", "sport": "NCAAF", "stat": "Rushing Yards", "line": 50.5,
+            "direction": "Over", "platform": "PrizePicks", "game": "A @ B",
+            "game_time": "2026-10-08T20:00:00Z"}
+    prefix = "workload-stat-board/ncaaf/"
+    ModelRehabilitationRepository.queue_shadow([base], model_version=prefix + "test", target=None)
+    final = {"actual": 54, "status": "played", "source": "espn", "player": "Runner",
+             "game": "A @ C", "game_date": "2026-10-08"}
+    monkeypatch.setattr(rehabilitation_module.FinalStatsRepository, "find_result", lambda _prop: final)
+    assert ModelRehabilitationRepository.settle_pending(model_version_prefix=prefix)["pending"] == 1
+    final["game"] = "A @ B"
+    assert ModelRehabilitationRepository.settle_pending(model_version_prefix=prefix)["settled"] == 1
+    assert ModelRehabilitationRepository.settle_pending(model_version_prefix=prefix)["attempted"] == 0
+    with sessions() as session:
+        row = session.query(ShadowPredictionModel).one()
+        assert (row.status, row.actual, row.settlement_attempts) == ("Win", 54, 2)
+
+
 def test_nba_board_settlement_skips_future_games_without_using_batch(tmp_path, monkeypatch):
     sessions = _isolated_database(tmp_path, monkeypatch)
     ModelRehabilitationRepository._legacy_migrated = True

@@ -9,6 +9,7 @@ from analytics.kelly import breakeven_probability, half_kelly, kelly_fraction, s
 from analytics.projection import auto_projection
 from analytics.prop_metrics import calculate_confidence, calculate_directional_edge
 from analytics.recommendation import recommendation as ev_recommendation
+from utils.platforms import maximum_entry_legs
 from web.schemas import AiEntryReviewPayload, EvPayload, ParlayChatPayload, ProjectionAssistPayload
 
 
@@ -31,11 +32,30 @@ def parlay_chat_payload(
     local_model_card: Callable[[list[dict]], dict],
 ) -> dict:
     request = parse_request(payload.message, payload.sport)
+    if payload.leg_count is not None:
+        request["leg_count"] = payload.leg_count
+    request["game_keys"] = sorted({key.strip() for key in payload.game_keys if key.strip()})
+    request["standard_only"] = payload.standard_only or request.get("standard_only", False)
+    request["locked_picks"] = list(dict.fromkeys(payload.locked_picks))
+    request["replaced_picks"] = list(dict.fromkeys(payload.replaced_picks))
+    revising = bool(request["locked_picks"] or request["replaced_picks"])
+    if request.get("requires_game_selection") and not request["game_keys"]:
+        return {"request": request, "suggestion": None, "alternatives": [],
+                "message": "Load Today's Games and select the matchups you mean. No card was generated.",
+                "ai_enabled": False, "model": local_model_version, "search": {"requires_game_selection": True}}
+    requested_size = request["leg_count"]
+    maximum = maximum_entry_legs(payload.platform)
+    if request.get("direction_conflict") or not 2 <= requested_size <= maximum:
+        message = "Choose only Overs or only Unders, not both." if request.get("direction_conflict") else (
+            f"{payload.platform} supports 2 to {maximum} legs. Choose a card size in that range."
+        )
+        return {"request": request, "suggestion": None, "alternatives": [], "message": message,
+                "ai_enabled": False, "model": local_model_version, "search": {"invalid_request": True}}
     suggestions, search = find_suggestions(payload.platform, request)
-    if not suggestions:
+    if not suggestions and not (revising or request.get("confirmed_only") or request["game_keys"] or request["standard_only"]):
         suggestions, search = find_suggestions(
             payload.platform,
-            {**request, "confirmed_only": False, "risk_profile": "balanced"},
+            {**request, "risk_profile": "balanced"},
             relaxed=True,
         )
     serialized = [serialize_suggestion(suggestion) for suggestion in suggestions]
@@ -46,8 +66,16 @@ def parlay_chat_payload(
         [selected] if selected else [],
         request,
     )
+    no_match = (
+        "No card met these filters. "
+        + ("Add a selected game or reduce the card size. " if request["game_keys"] else "Try fewer legs. ")
+        + ("Standard lines only was kept. " if request["standard_only"] else "")
+        + ("Only confirmed offers were considered." if request.get("confirmed_only") else "Refresh the selected provider for newer offers.")
+    )
+    if revising:
+        no_match = "No revision fit. A kept pick may no longer be available or may conflict with the filters. Your previous card was not changed."
     return {
-        "message": ai_text or local_message,
+        "message": ai_text or (local_message if selected else no_match),
         "suggestion": selected,
         "candidates": serialized,
         "alternatives": [candidate for candidate in serialized if candidate is not selected][:3],

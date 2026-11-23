@@ -1,1 +1,1 @@
-STATIC_ASSET_VERSION = "20261114-ready-transfer"
+STATIC_ASSET_VERSION = "20261122-generator-coverage"

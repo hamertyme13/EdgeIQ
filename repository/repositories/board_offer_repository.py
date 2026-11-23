@@ -21,7 +21,7 @@ from repository.repositories.final_stats_repository import FinalStatsRepository
 from repository.repositories.player_identity_repository import PlayerIdentityRepository
 from services.operation_lock import named_database_operation_lock
 from utils.entity_normalization import canonical_person_key
-from utils.stat_normalization import canonical_stat_label
+from utils.stat_normalization import canonical_stat_label, stat_alias_labels
 from utils.time import utc_now
 from utils.ttl_cache import TTLCache
 
@@ -122,10 +122,15 @@ class BoardOfferRepository:
     @staticmethod
     def nba_points_shadow_candidates(*, now: datetime | None = None, limit: int = 2000) -> dict:
         """Return fresh, trackable standard lines for today's distinct NBA player-games."""
+        return BoardOfferRepository.stat_shadow_candidates("NBA", "Points", now=now, limit=limit)
+
+    @staticmethod
+    def stat_shadow_candidates(sport: str, stat: str, *, now: datetime | None = None, limit: int = 2000) -> dict:
         BoardOfferRepository._ensure_schema()
         current = _aware_datetime(now or utc_now())
         assert current is not None
         local_day = current.astimezone(ZoneInfo("America/New_York")).date()
+        date_prefixes = (local_day.isoformat(), (local_day + timedelta(days=1)).isoformat())
         row_limit = max(1, min(int(limit), 5000))
         with SessionLocal() as session:
             ranked = (
@@ -143,13 +148,15 @@ class BoardOfferRepository:
                     ).label("rank"),
                 )
                 .filter(
-                    BoardOfferObservationModel.sport == "NBA",
-                    BoardOfferObservationModel.stat == "Points",
+                    BoardOfferObservationModel.sport == sport,
+                    BoardOfferObservationModel.stat.in_(stat_alias_labels(stat)),
                     BoardOfferObservationModel.offer_type == "standard",
                     BoardOfferObservationModel.eligibility_status.in_(
                         ("trackable", "paper_only", "paid_eligible")
                     ),
                     BoardOfferObservationModel.captured_at >= (current - timedelta(hours=6)).replace(tzinfo=None),
+                    BoardOfferObservationModel.captured_at <= current.replace(tzinfo=None),
+                    func.substr(BoardOfferObservationModel.scheduled_start, 1, 10).in_(date_prefixes),
                 )
                 .subquery()
             )
@@ -157,7 +164,7 @@ class BoardOfferRepository:
                 session.query(BoardOfferObservationModel)
                 .join(ranked, ranked.c.observation_id == BoardOfferObservationModel.id)
                 .filter(ranked.c.rank == 1)
-                .order_by(BoardOfferObservationModel.captured_at.desc(), BoardOfferObservationModel.id.desc())
+                .order_by(BoardOfferObservationModel.scheduled_start.asc(), BoardOfferObservationModel.id.desc())
                 .limit(row_limit + 1)
                 .all()
             )
@@ -168,7 +175,7 @@ class BoardOfferRepository:
                 start = _aware_datetime(observation.scheduled_start)
                 if start is None or start <= current + timedelta(minutes=5) or start.astimezone(ZoneInfo("America/New_York")).date() != local_day:
                     continue
-                # The individual-points shadow cohort must be settleable against one
+                # The shadow cohort must be settleable against one
                 # player in this exact game, not a provider's multi-player combo.
                 player = str(observation.player or "").strip()
                 team = str(observation.team or "").strip().upper()
@@ -188,13 +195,13 @@ class BoardOfferRepository:
                     "provider_offer_id": observation.provider_offer_id,
                     "provider_game_id": str(provider_payload.get("provider_game_id") or ""),
                     "team": observation.team,
-                    "sport": "NBA",
-                    "stat": "Points",
+                    "sport": sport,
+                    "stat": stat,
                     "direction": "Over",
                     "line": float(observation.line),
                     "platform": observation.provider,
                     "game": observation.game,
-                    "game_time": observation.scheduled_start,
+                    "game_time": start.isoformat() if sport != "NBA" else observation.scheduled_start,
                     "board_observation_id": observation.id,
                     "board_captured_at": observation.captured_at.isoformat(),
                 })

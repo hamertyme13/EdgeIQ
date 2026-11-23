@@ -81,6 +81,10 @@ def payout_analysis(
         if math.isclose(multiplier, 1.0, abs_tol=1e-9)
     )
     displayed_payout = max(schedule.values()) if schedule else 0.0
+    all_hit = distribution.get(len(probs), 0.0)
+    all_hit_only = normalize_payout_type(payout_type) == "standard" and not any(
+        wins != len(probs) and multiplier > 0 for wins, multiplier in schedule.items()
+    )
     return {
         "platform": _platform_label(platform),
         "payout_type": normalize_payout_type(payout_type),
@@ -91,7 +95,8 @@ def payout_analysis(
         "profit_probability": round(profit_probability * 100.0, 2),
         "break_even_probability": round(100.0 / displayed_payout, 2) if displayed_payout > 0 else 0.0,
         "refund_probability": round(refund_probability * 100.0, 2),
-        "all_hit_probability": round(distribution.get(len(probs), 0.0) * 100.0, 2),
+        "all_hit_probability": round(all_hit * 100.0, 2),
+        "break_even_all_hit_multiplier": round(1.0 / all_hit, 2) if probs and all_hit_only and all_hit > 0 else None,
         "independent_all_hit_probability": round(independent_distribution.get(len(probs), 0.0) * 100.0, 2),
         "correlation_adjusted": distribution is not independent_distribution,
         "displayed_multiplier": round(displayed_payout, 2),

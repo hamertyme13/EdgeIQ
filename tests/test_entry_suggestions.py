@@ -50,6 +50,23 @@ def test_generated_leg_preserves_exact_provider_offer_identity():
     assert offer_fingerprint(_serialize_prop(generated)) == offer_fingerprint(raw)
 
 
+def test_revision_keeps_exact_offer_and_excludes_replaced_pick():
+    rows = [
+        {"player": name, "team": name, "league": "NBA", "stat": "Points",
+         "line": 20.5, "projection": 23.0, "direction": "Over",
+         "provider_offer_id": f"offer-{name}", "game_time": "2026-11-22T20:00:00Z"}
+        for name in ("Alpha", "Bravo", "Charlie")
+    ]
+    key = suggestions_module.revision_pick_key
+    converted = [suggestions_module._props_from_feed(row, Platform.PRIZEPICKS)[0] for row in rows]
+    options = dict(locked_picks=(key(converted[0]),), replaced_picks=(key(converted[1]),), direction_filter="Over")
+    cards = suggest_entries(rows, "NBA", Platform.PRIZEPICKS, **options)
+    assert cards
+    assert [key(prop) for prop in cards[0].entry.props] == [key(converted[0]), key(converted[2])]
+    repriced = [{**rows[0], "line": 21.5}, *rows[1:]]
+    assert suggest_entries(repriced, "NBA", Platform.PRIZEPICKS, **options) == []
+
+
 def test_generated_leg_retains_existing_offer_snapshot_without_inventing_model_evidence():
     from web.app import _serialize_prop
 
@@ -236,6 +253,24 @@ def test_diversified_suggestions_avoid_recent_generation_props():
 
     next_keys = {prop_exposure_key(prop) for prop in next_batch[0].entry.props}
     assert next_keys.isdisjoint(avoid)
+
+
+def test_diversification_search_recovers_disjoint_cards_pruned_by_score_beam(monkeypatch):
+    beam = suggestions_module._beam_combinations
+
+    def narrow_initial_beam(candidates, leg_count, beam_width=1500, *, exposure_costs=None):
+        return beam(candidates, leg_count, beam_width if exposure_costs else 1, exposure_costs=exposure_costs)
+
+    monkeypatch.setattr(suggestions_module, "_beam_combinations", narrow_initial_beam)
+    props = [
+        {"player": f"Player {i}", "team": f"T{i}", "league": "WNBA",
+         "stat": "Points", "line": 10.5, "projection": 12.5, "direction": "Over"}
+        for i in range(12)
+    ]
+    cards = suggest_entries(props, "WNBA", Platform.PRIZEPICKS, leg_count=4, limit=3,
+                            diversify=True, candidate_pool_limit=12)
+    assert len(cards) == 3
+    assert len({p.player.name for card in cards for p in card.entry.props}) == 12
 
 
 def test_provider_backed_projection_scores_above_auto_projected_when_edge_matches():
