@@ -5839,7 +5839,10 @@ def test_grading_report_summarizes_unknowns_and_clv(monkeypatch):
 
 def test_compact_grading_report_omits_heavy_detail(monkeypatch):
     monkeypatch.setattr(web_app.EntryRepository, "pending", lambda: [{"id": 9}])
-    monkeypatch.setattr(web_app.EntryRepository, "all", lambda: [])
+    monkeypatch.setattr(web_app.EntryRepository, "all", lambda: pytest.fail("Compact grading scanned the ledger"))
+    monkeypatch.setattr(web_app, "clv_report", lambda: pytest.fail("Compact grading recomputed CLV"))
+    monkeypatch.setattr(web_app, "_CLV_REPORT_CACHE", web_app.TTLCache())
+    monkeypatch.setattr(web_app, "_TRUST_CLV_CACHE", web_app.TTLCache())
     monkeypatch.setattr(
         web_app,
         "_entry_progress_payload",
@@ -5852,17 +5855,17 @@ def test_compact_grading_report_omits_heavy_detail(monkeypatch):
             "legs": [{"player": "A", "status": "scheduled", "timeline_status": "scheduled", "timeline_label": "Starts tonight", "large": "payload"}],
         },
     )
-    monkeypatch.setattr(web_app, "clv_report", lambda: {
-        "entries": [{"id": 1, "legs": [{"player": "A"}]}],
+    web_app._CLV_REPORT_CACHE.set({
         "average_clv": 1.5,
         "positive_clv_rate": 60.0,
         "tracked_legs": 5,
         "quarantined_legs": 1,
-    })
+    }, ttl=60)
 
     body = grading_report(compact=True)
 
     assert body["summary"]["average_clv"] == 1.5
+    assert body["summary"]["clv_available"]
     assert "completed" not in body
     assert "clv" not in body
     assert body["pending"] == [{
@@ -6438,6 +6441,7 @@ def test_bets_endpoint_includes_completed_entry_leg_final_stats(monkeypatch):
                 "settled_at": datetime(2026, 7, 10, 23, 0),
                 "average_confidence": 61.5,
                 "average_edge": 1.2,
+                "audit_snapshot": '{"model_version":"test-v1","model_payout_analysis":{"all_hit_probability":32.5}}',
                 "props": [
                     {
                         "player": "A",
@@ -6447,6 +6451,7 @@ def test_bets_endpoint_includes_completed_entry_leg_final_stats(monkeypatch):
                         "direction": "Over",
                         "line": 20.5,
                         "projection": 23.0,
+                        "confidence": 61.5,
                         "actual": 24.0,
                         "final_result": "Win",
                         "final_source": "espn",
@@ -6464,8 +6469,19 @@ def test_bets_endpoint_includes_completed_entry_leg_final_stats(monkeypatch):
     assert body["entries"][0]["props"][0]["actual"] == 24.0
     assert body["entries"][0]["props"][0]["source"] == "espn"
     assert body["entries"][0]["props"][0]["result"] == "Win"
+    assert body["entries"][0]["props"][0]["confidence"] == 61.5
+    assert body["entries"][0]["saved_forecast"] == {"model_version": "test-v1", "all_hit_probability": 32.5}
     assert body["summary"]["saved_bets"] == 0
     assert body["summary"]["completed_entries"] == 1
+
+
+def test_completed_entry_does_not_infer_missing_card_forecast():
+    payload = web_app._serialize_bet_history_entry({
+        "entry_mode": "paper",
+        "average_confidence": 70.0,
+        "audit_snapshot": '{"payout_analysis":{"all_hit_probability":49.0}}',
+    })
+    assert payload["saved_forecast"] == {"model_version": None, "all_hit_probability": None}
 
 
 def test_bets_endpoint_does_not_return_synced_entry_mirrors(monkeypatch):

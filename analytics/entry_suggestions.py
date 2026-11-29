@@ -55,6 +55,7 @@ def suggest_entries(
     candidate_pool_limit: int | None = None,
     locked_picks: tuple = (),
     replaced_picks: tuple = (),
+    line_mode: str = "standard",
 ) -> list[SuggestedEntry]:
     if leg_count < 2:
         raise ValueError("Suggested entries need at least two legs.")
@@ -64,6 +65,14 @@ def suggest_entries(
         sport,
         limit=candidate_pool_limit or (max(32, leg_count * 4) if direction_filter in {"Over", "Under"} else max(8, leg_count * 2)),
     )
+    if line_mode == "mixed":
+        recommendation_props = [
+            row for kind in (False, True)
+            for row in _prefilter_raw_markets(
+                [raw for raw in raw_props if _is_demon_offer(raw) == kind and _recommendation_offer_allowed(raw, platform)],
+                sport, limit=max(8, leg_count * 2),
+            )
+        ]
     if locked_picks:
         locked_markets = {(key[0], key[3]) for key in locked_picks}
         included = {id(raw) for raw in recommendation_props}
@@ -85,9 +94,9 @@ def suggest_entries(
     ]
     if len(missing) > 1:
         with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
-            converted = list(pool.map(lambda prop: _props_from_feed(prop, platform, {}), missing))
+            converted = list(pool.map(lambda prop: _props_from_feed(prop, platform, {}, evidence_demon=line_mode in {"mixed", "demon"}), missing))
     else:
-        converted = [_props_from_feed(missing[0], platform, {})] if missing else []
+        converted = [_props_from_feed(missing[0], platform, {}, evidence_demon=line_mode in {"mixed", "demon"})] if missing else []
     if candidate_cache is not None:
         for prop, rows in zip(missing, converted, strict=True):
             candidate_cache[(id(prop), str(platform))] = rows
@@ -99,6 +108,12 @@ def suggest_entries(
 
     if direction_filter in {"Over", "Under"}:
         candidates = [prop for prop in candidates if prop.direction == direction_filter]
+    if line_mode in {"mixed", "demon"}:
+        candidates = [prop for prop in candidates if prop.line_offer_type.lower() != "demon" or (
+            prop.direction == "Over" and prop.edge > 0 and prop.confidence > 50
+            and prop.projection_source == "verified_history_distribution"
+            and (prop.forecast_snapshot or {}).get("sample_size", 0) >= 5
+        )]
     available = {revision_pick_key(prop): prop for prop in candidates} if locked_picks else {}
     if len(locked_picks) > leg_count or any(key not in available for key in locked_picks):
         return []
@@ -110,7 +125,12 @@ def suggest_entries(
         candidates = [prop for prop in candidates if canonical_person_key(prop.player.name) not in locked_players
                       and revision_pick_key(prop) not in replaced_picks]
     candidates.sort(key=_candidate_sort_key, reverse=True)
-    candidates = _top_markets_per_player(candidates, per_player=1, limit=48)
+    if line_mode == "mixed":
+        candidates = [prop for kind in ("goblin", "demon") for prop in _top_markets_per_player(
+            [row for row in candidates if row.line_offer_type.lower() == kind], per_player=1, limit=24,
+        )]
+    else:
+        candidates = _top_markets_per_player(candidates, per_player=1, limit=48)
     adjusted_candidates: dict[int, Prop] = {}
     if apply_feedback:
         feedback_entries = settled_feedback_entries()
@@ -132,6 +152,8 @@ def suggest_entries(
         props = (*locked, *replacements)
         if _has_duplicate_players(props):
             return None
+        if line_mode == "mixed" and {prop.line_offer_type.lower() for prop in props} != {"goblin", "demon"}:
+            return None
         raw_entry = Entry(platform=platform, props=list(props))
         warnings = detect_correlations(raw_entry)
         if exclude_correlated and warnings:
@@ -147,7 +169,8 @@ def suggest_entries(
         return _score_entry(entry, warnings), entry, warnings
 
     remaining_legs = leg_count - len(locked)
-    scored = [row for picks in _beam_combinations(candidates, remaining_legs)
+    beam_options = {"mixed_lines": True} if line_mode == "mixed" else {}
+    scored = [row for picks in _beam_combinations(candidates, remaining_legs, **beam_options)
               if (row := score_combination(picks)) is not None]
 
     def discover(usage: dict[str, int]):
@@ -158,7 +181,7 @@ def suggest_entries(
         if not remaining_legs or len(set(candidate_costs.values())) < 2:
             return []
         return [
-            row for picks in _beam_combinations(candidates, remaining_legs, beam_width=96, exposure_costs=candidate_costs)
+            row for picks in _beam_combinations(candidates, remaining_legs, beam_width=96, exposure_costs=candidate_costs, **beam_options)
             if (row := score_combination(picks)) is not None
         ]
 
@@ -327,7 +350,7 @@ def _candidate_sort_key(prop: Prop) -> tuple[int, float, float, float, float, st
     )
 
 
-def _beam_combinations(candidates: list[Prop], leg_count: int, beam_width: int = 1500, *, exposure_costs: dict[int, int] | None = None):
+def _beam_combinations(candidates: list[Prop], leg_count: int, beam_width: int = 1500, *, exposure_costs: dict[int, int] | None = None, mixed_lines: bool = False):
     push_costs = {id(prop): push_risk(prop)["score"] / 10.0 for prop in candidates}
     states: list[tuple[tuple[int, ...], tuple[Prop, ...]]] = [((), ())]
     for _ in range(leg_count):
@@ -340,6 +363,8 @@ def _beam_combinations(candidates: list[Prop], leg_count: int, beam_width: int =
                 if canonical_person_key(candidate.player.name) in names:
                     continue
                 next_props = props + (candidate,)
+                if mixed_lines and len(next_props) == leg_count and len({prop.line_offer_type.lower() for prop in next_props}) < 2:
+                    continue
                 partial_score = (
                     sum(prop.confidence for prop in next_props) / len(next_props)
                     + sum(prop.edge for prop in next_props) * 4.0
@@ -357,7 +382,7 @@ def _beam_combinations(candidates: list[Prop], leg_count: int, beam_width: int =
     return [props for _, props in states if len(props) == leg_count]
 
 
-def _props_from_feed(raw: dict, platform: Platform, forecast_cache: dict[tuple, PropForecast] | None = None) -> list[Prop]:
+def _props_from_feed(raw: dict, platform: Platform, forecast_cache: dict[tuple, PropForecast] | None = None, *, evidence_demon: bool = False) -> list[Prop]:
     line = float(raw.get("line") or 0.0)
     baseline_line = float(raw.get("baseline_line") or raw.get("standard_line") or line)
     trending_count = int(raw.get("trending_count") or 0)
@@ -366,21 +391,23 @@ def _props_from_feed(raw: dict, platform: Platform, forecast_cache: dict[tuple, 
         explicit_direction = "Over"
     projection_value = raw.get("projection")
 
-    if projection_value not in (None, ""):
+    demon = evidence_demon and platform == Platform.PRIZEPICKS and _is_demon_offer(raw)
+    if projection_value not in (None, "") and not demon:
         projection = float(projection_value)
         direction = explicit_direction or _adjusted_offer_direction(raw, line, baseline_line) or ("Under" if projection < line else "Over")
         return [_prop_from_side(raw, platform, line, trending_count, direction, projection)]
 
     forecast_direction = explicit_direction or _adjusted_offer_direction(raw, line, baseline_line) or "Over"
+    forecast_line = line if demon else baseline_line
     cache = forecast_cache if forecast_cache is not None else {}
     forecast_key = (
         canonical_person_key(raw.get("player")), str(raw.get("league") or "").upper(),
-        str(raw.get("stat") or "").lower(), baseline_line, forecast_direction,
+        str(raw.get("stat") or "").lower(), forecast_line, forecast_direction,
         str(raw.get("game") or ""), str(raw.get("team") or ""),
     )
     forecast = cache.get(forecast_key)
     if forecast is None:
-        forecast = _cached_forecast(raw, baseline_line, forecast_direction, forecast_key)
+        forecast = _cached_forecast(raw, forecast_line, forecast_direction, forecast_key)
         cache[forecast_key] = forecast
     raw = {
         **raw,

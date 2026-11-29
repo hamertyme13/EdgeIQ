@@ -1,7 +1,26 @@
 from datetime import UTC, datetime
 
 from models.bet import Bet
-from services.dashboard import _month_key, monthly_dashboard_performance, monthly_profit_log
+from services.dashboard import _month_key, monthly_dashboard_performance, monthly_entry_outcomes, monthly_profit_log
+
+
+def test_monthly_outcomes_separates_cards_legs_and_unresolved_evidence():
+    win = {"final_result": "Win", "final_source": "espn"}
+    loss = {"final_result": "Loss", "final_source": "espn"}
+    estimate = {"final_result": "Loss", "final_source": "projection_estimate"}
+    entry = {"placed_at": "2026-11-01T03:00:00Z", "settled_at": "2026-11-02T00:00:00Z", "status": "Settled"}
+    report = monthly_entry_outcomes([
+        {**entry, "entry_mode": "paper", "result": "Loss", "props": [win, loss]},
+        {**entry, "entry_mode": "paper", "result": "Loss", "props": [win, estimate]},
+        {**entry, "result": "Loss", "props": [win, win]},
+        {**entry, "status": "Pending", "props": [win, {}]},
+    ])
+    row, = report["months"]
+    assert row["month"] == "2026-10"
+    assert row["paper"]["cards"] == {"wins": 0, "losses": 1, "neutral": 0, "unresolved": 1}
+    assert row["paper"]["legs"] == {"wins": 2, "losses": 1, "neutral": 0, "unresolved": 1}
+    assert row["paid"]["cards"]["unresolved"] == 2
+    assert row["paid"]["legs"]["wins"] == 3
 
 
 def _entry(result, when, *, mode="real", recommended=False, status="Settled"):

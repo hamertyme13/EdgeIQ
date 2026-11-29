@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
+from analytics.outcome_learning import verified_prop
 from config import STARTING_BANKROLL
 from repository.bet_repository import BetRepository
 from repository.repositories.bankroll_transaction_repository import BankrollTransactionRepository
@@ -68,6 +69,7 @@ def get_dashboard(starting_bankroll: float | None = None) -> dict:
     timeline_stats = _combined_timeline_stats(bets, entries)
     stats.update(timeline_stats)
     stats["monthly_profit"] = monthly_profit_log(bets, entries)
+    stats["monthly_entry_outcomes"] = monthly_entry_outcomes(entries)
     stats["monthly_performance"] = monthly_dashboard_performance(bets, entries)
     stats["bankroll_transactions"] = bankroll_transactions
     stats["performance_insights"] = _performance_insights(stats)
@@ -86,6 +88,34 @@ def get_dashboard(starting_bankroll: float | None = None) -> dict:
     stats["starting_bankroll"] = starting_bankroll
 
     return stats
+
+
+def monthly_entry_outcomes(entries: list[dict]) -> dict:
+    """Group saved cards and leg appearances by placement month in Eastern time."""
+    months: dict[str, dict] = {}
+    for entry in entries:
+        status = entry.get("status")
+        if status not in {"Pending", "Settled"}:
+            continue
+        month = _month_key(entry.get("placed_at") or entry.get("created_at"))
+        if not month:
+            continue
+        row = months.setdefault(month, {"month": month, "label": _month_label(month)})
+        mode = "paper" if str(entry.get("entry_mode") or "").lower() == "paper" else "paid"
+        cohort = row.setdefault(mode, {kind: dict.fromkeys(("wins", "losses", "neutral", "unresolved"), 0)
+                                      for kind in ("cards", "legs")})
+        props = entry.get("props") or []
+        result = entry.get("result")
+        leg_results = [prop.get("final_result") for prop in props]
+        conflicts = (result == "Loss" and all(leg == "Win" for leg in leg_results)) or (
+            result == "Win" and entry.get("payout_type") != "flex" and "Loss" in leg_results
+        )
+        verified_card = status == "Settled" and props and not conflicts and all(verified_prop(prop) for prop in props)
+        outcomes = {"Win": "wins", "Loss": "losses", "Push": "neutral", "DNP": "neutral"}
+        cohort["cards"][outcomes.get(result, "unresolved") if verified_card else "unresolved"] += 1
+        for prop in props:
+            cohort["legs"][outcomes[prop["final_result"]] if verified_prop(prop) else "unresolved"] += 1
+    return {"months": [months[key] for key in sorted(months, reverse=True)], "leg_reference_pct": 50}
 
 
 def monthly_dashboard_performance(bets: list, entries: list[dict], month: str | None = None) -> dict:

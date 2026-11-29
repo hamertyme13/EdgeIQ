@@ -725,7 +725,7 @@ function setupProviderGeneratorFilters() {
     const picker = $(`${key}-generator-game-picker`);
     button.parentElement.classList.add("generator-filter-toolbar");
     [[sportSelect, "Sport"], [$(`${key}-generator-legs`), "Card size"],
-      [$(`${key}-generator-direction`), "Direction"]].forEach(([control, caption]) => {
+      [$(`${key}-generator-direction`), "Direction"], [$(`${key}-generator-line-mode`), "Line type"]].forEach(([control, caption]) => {
       if (!control) return;
       const field = document.createElement("label");
       field.className = "generator-filter-field";
@@ -746,9 +746,15 @@ function setupProviderGeneratorFilters() {
     const source = document.createElement("p");
     source.className = "subtle";
     gameList.before(refresh, refreshStatus, meter, source);
+    const coverage = document.createElement("p");
+    coverage.className = "subtle";
+    coverage.setAttribute("role", "status");
+    button.parentElement.after(coverage);
+    coverage.textContent = "Load Games to check available offers.";
     let games = [];
     let loaded = false;
     let poolSource = "";
+    let gamesRequest = 0;
     const selected = new Set();
     const kickoff = (value) => {
       const date = new Date(value);
@@ -760,11 +766,11 @@ function setupProviderGeneratorFilters() {
       gameSummary.textContent = selected.size ? `${selected.size} game${selected.size === 1 ? "" : "s"} selected` :
         loaded ? `${games.length} game${games.length === 1 ? "" : "s"} today` : "All games today";
       const pool = games.filter((game) => !selected.size || selected.has(game.key));
-      const players = pool.reduce((sum, game) => sum + Number(game.player_count || 0), 0);
+      const players = new Set(pool.flatMap((game) => game.supported_player_keys || [])).size;
       const legs = Number($(`${key}-generator-legs`)?.value || 0);
       if (loaded && legs && players <= legs) {
         const origin = poolSource === "briefing_preview" ? " in briefing preview" : " listed";
-        gameSummary.textContent += ` · ${players} player spots${origin} for ${legs} legs`;
+        gameSummary.textContent += ` · ${players} players with supported offers${origin} for ${legs} legs`;
         gameSummary.textContent += poolSource === "briefing_preview"
           ? " · Refresh Providers for more coverage"
           : players < legs ? " · Add games or reduce card size" : " · No spare spots if all qualify";
@@ -776,8 +782,8 @@ function setupProviderGeneratorFilters() {
       const visible = games.filter((game) => !timeSelect.value || game.kickoff === timeSelect.value);
       gameList.innerHTML = visible.map((game) => {
         const label = sportSelect.value === "All Sports" ? `${game.sport} · ${game.game}` : game.game;
-        const players = Number(game.player_count || 0);
-        return `<label class="generator-game-option"><input type="checkbox" value="${escapeHtml(game.key)}" ${selected.has(game.key) ? "checked" : ""}><span>${escapeHtml(label)}<small>${escapeHtml(game.kickoff)} · ${players} player${players === 1 ? "" : "s"}</small></span></label>`;
+        const players = Number(game.supported_player_count || 0);
+        return `<label class="generator-game-option"><input type="checkbox" value="${escapeHtml(game.key)}" ${selected.has(game.key) ? "checked" : ""}><span>${escapeHtml(label)}<small>${escapeHtml(game.kickoff)} · ${players} player${players === 1 ? "" : "s"} with supported offers</small></span></label>`;
       }).join("") || `<p class="subtle">${games.length ? "No games at this kickoff time." : "No same-day games in the current provider snapshot. Refresh Providers, then try again."}</p>`;
       gameList.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => checkbox.addEventListener("change", () => {
         if (checkbox.checked && selected.size >= 64) {
@@ -796,8 +802,10 @@ function setupProviderGeneratorFilters() {
       selected.clear();
       timeSelect.innerHTML = '<option value="">All kickoff times</option>';
       source.textContent = "";
+      coverage.textContent = "Checking available offers…";
       gameList.textContent = "Load games to choose matchups.";
       updateSummary();
+      void loadGames(false);
     });
     timeSelect.addEventListener("change", () => {
       selected.clear();
@@ -819,22 +827,28 @@ function setupProviderGeneratorFilters() {
       updateSummary();
       renderGames();
     });
-    const loadGames = async () => {
+    const loadGames = async (openPicker = true) => {
+      const request = ++gamesRequest;
       const sport = sportSelect.value;
       button.disabled = true;
       button.textContent = "Loading...";
       try {
         const data = await api(`/api/entries/generator-games?platform=${encodeURIComponent(platforms[key])}&sport=${encodeURIComponent(sport)}`, { timeoutMs: 30000 });
-        if (sportSelect.value !== sport) return;
+        if (request !== gamesRequest || sportSelect.value !== sport) return;
         poolSource = data.pool_source;
         const sourceLabel = {
           briefing_preview: "Briefing preview only. Player counts can be low because this list contains only shortlisted props.",
-          provider_cache: "Cached provider offers. Counts are listed players, not guaranteed eligible picks.",
+          provider_cache: "Cached provider offers. Direction and card rules may narrow these counts.",
+          saved_provider_board: "Restored provider board. Refresh before using these offers for paid review.",
           unavailable: "No current provider offers or briefing preview for this selection.",
         }[data.pool_source] || "";
         const excluded = Number(data.unlisted_offer_count) || 0;
+        const unsupported = Number(data.unsupported_listed_offer_count) || 0;
+        const counts = data.coverage || {};
+        coverage.textContent = `${Number(counts.supported_offers || 0)} supported offers · ${Number(counts.unique_players || 0)} players${data.board_saved_at ? ` · Saved ${formatDateTime(data.board_saved_at)}` : ""}${data.pool_source === "briefing_preview" ? " · Briefing preview only" : ""}`;
         source.textContent = sourceLabel + (excluded > 0
-          ? ` Offers left out of this list: ${excluded} (date, matchup, or line selection rules).` : "");
+          ? ` Offers left out of this list: ${excluded} (date, matchup, or line selection rules).` : "") +
+          (unsupported ? ` Listed offers not counted: ${unsupported} (missing player or line, or unsupported stat).` : "");
         games = (data.games || []).map((game) => ({ ...game, kickoff: kickoff(game.game_time) }));
         loaded = true;
         const available = new Set(games.map((game) => game.key));
@@ -847,24 +861,34 @@ function setupProviderGeneratorFilters() {
         if (times.includes(previousTime)) timeSelect.value = previousTime;
         updateSummary();
         renderGames();
-        if (picker) picker.open = true;
-        if (!games.length) $(`${key}-suggestions-list`).innerHTML =
+        if (picker && openPicker) picker.open = true;
+        if (!games.length && openPicker) $(`${key}-suggestions-list`).innerHTML =
           '<div class="suggestion">No same-day games are in the current provider snapshot. Refresh Providers, then load games again.</div>';
       } catch (error) {
-        if (sportSelect.value !== sport) return;
+        if (request !== gamesRequest || sportSelect.value !== sport) return;
         source.textContent = "";
+        coverage.textContent = "Offer coverage unavailable. Try Load Games again.";
         games = [];
         loaded = false;
         selected.clear();
         updateSummary();
         gameList.innerHTML = `<p class="subtle">Could not load today’s games: ${escapeHtml(humanizeErrorText(error.message))}</p>`;
-        if (picker) picker.open = true;
+        if (picker && openPicker) picker.open = true;
       } finally {
-        button.disabled = false;
-        button.textContent = "Load Games";
+        if (request === gamesRequest) {
+          button.disabled = false;
+          button.textContent = "Load Games";
+        }
       }
     };
-    button.addEventListener("click", loadGames);
+    button.addEventListener("click", () => loadGames());
+    document.querySelector(`[data-provider-generator-tab="${key}"]`)?.addEventListener("click", () => {
+      if (!loaded && !button.disabled) void loadGames(false);
+    });
+    document.querySelectorAll('[data-entry-mode="generate"], [data-workspace="entry-generator"] [data-workspace-tab="best"]')
+      .forEach((tab) => tab.addEventListener("click", () => requestAnimationFrame(() => {
+        if (button.getClientRects().length && !loaded && !button.disabled) void loadGames(false);
+      })));
     refresh.addEventListener("click", async () => {
       const sport = sportSelect.value;
       const platform = platforms[key];
@@ -1594,7 +1618,7 @@ function renderDailyBriefing(data) {
       : "fresh scan";
   const requestedPlatform = data.requested_platform || data.platform;
   const providerFallback = data.provider_fallback || null;
-  $("daily-briefing-status").textContent = `${data.sport} · ${requestedPlatform !== data.platform ? `${requestedPlatform} to ${data.platform} · ` : ""}${cacheLabel}`;
+  $("daily-briefing-status").textContent = `${data.sport} · ${requestedPlatform !== data.platform ? `${requestedPlatform} to ${data.platform} · ` : ""}Recommendations: ${cacheLabel}`;
   const health = data.summary?.model_health || {};
   const slate = data.summary?.slate || [];
   const riskOrder = { conservative: 0, balanced: 1, aggressive: 2 };
@@ -2409,7 +2433,7 @@ function bindDailyBriefingSummaryActions() {
   document.querySelectorAll("[data-inspect-opportunity]").forEach((button) => {
     button.addEventListener("click", () => {
       const opportunity = state.dailyBriefing?.top_opportunities?.[Number(button.dataset.inspectOpportunity)];
-      if (opportunity) openExplanationDrawer(opportunityExplanation(opportunity));
+      if (opportunity) openPropEvidence(opportunity, { explain: true });
     });
   });
   document.querySelectorAll("[data-challenge-opportunity]").forEach((button) => {
@@ -2509,6 +2533,107 @@ function bindDailyBriefingSummaryActions() {
       $("entry-status").textContent = `${prediction.team} to win was added as a paper-first prediction. Verify that the exact selection is still offered in ${prediction.platform} before tracking it as paid.`;
     });
   });
+}
+
+let propEvidenceRequest = 0;
+
+async function openPropEvidence(prop, { explain = false, sport = "", platform = "" } = {}) {
+  const drawer = $("prop-evidence");
+  if (!prop?.player || !prop.stat || !drawer) return;
+  const request = ++propEvidenceRequest;
+  const book = prop.platform || platform || "PrizePicks";
+  const league = prop.league || prop.sport || sport;
+  const line = prop.line == null || prop.line === "" ? null : Number(prop.line);
+  const direction = prop.direction || "Over";
+  const receipt = prop.decision_receipt || {};
+  $("prop-evidence-title").textContent = `${prop.player} · ${prop.stat}`;
+  $("prop-evidence-offer").textContent = `${direction} ${line ?? "—"} · ${book}${league ? ` · ${league}` : ""}`;
+  $("prop-evidence-freshness").textContent = receipt.freshness?.label || (prop.provider_board_saved_at
+    ? `Saved offer · ${formatDateTime(prop.provider_board_saved_at)}`
+    : "Live availability not verified here.");
+  const score = prop.edgeiq_score?.score;
+  $("prop-evidence-model").textContent = `EdgeIQ Score: ${score ?? "Unavailable"} · Estimated hit probability: ${prop.confidence == null ? "Unavailable" : confidenceLabel(prop.confidence).replace(" confidence", "")}`;
+  const reasons = [
+    ["Supporting evidence", prop.counterargument?.supporting_factors?.[0]],
+    ["Risk to consider", prop.counterargument?.risk_factors?.[0]],
+  ];
+  $("prop-evidence-reasons").innerHTML = reasons.filter(([, value]) => typeof value === "string" && value).map(([label, value]) =>
+    `<p><strong>${label}:</strong> ${escapeHtml(value)}</p>`).join("");
+  const details = $("prop-evidence-details");
+  details.hidden = !explain;
+  details.onclick = () => {
+    drawer.close();
+    openExplanationDrawer(opportunityExplanation(prop));
+  };
+  const paperActions = $("prop-evidence-paper-actions");
+  const paperStatus = $("prop-evidence-paper-status");
+  paperActions.hidden = !explain;
+  paperStatus.textContent = "";
+  $("prop-evidence-open-entry").hidden = !state.entryProps.length || $("entry-mode").value !== "paper";
+  $("prop-evidence-add-paper").disabled = window.EdgeIQReadyNow.lane(prop) === "review";
+  if (explain && $("prop-evidence-add-paper").disabled) paperStatus.textContent = "This offer is available for research only.";
+  $("prop-evidence-add-paper").onclick = () => {
+    const mode = $("entry-mode");
+    if (window.EdgeIQReadyNow.lane(prop) === "review") {
+      paperStatus.textContent = "This offer needs a refresh before it can be added.";
+      return;
+    }
+    if (state.entryProps.length && mode.value !== "paper") {
+      paperStatus.textContent = "You have a paid draft. Finish it or switch it to paper in Entry Builder first.";
+      $("prop-evidence-open-entry").hidden = false;
+      return;
+    }
+    const transfer = window.EdgeIQReadyNow.planTransfer(
+      state.entryProps, [entryPropFromFeed(prop)], providerMaximumLegs(prop.platform),
+    );
+    if (transfer.error) {
+      paperStatus.textContent = transfer.error;
+      return;
+    }
+    invalidateEntryReview();
+    state.entryProps = transfer.props;
+    state.recommendationOrigin = true;
+    syncEntryPlatformFromProps();
+    mode.value = "paper";
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    renderEntryProps();
+    paperStatus.textContent = `Added to paper card · ${state.entryProps.length} legs`;
+    $("prop-evidence-add-paper").disabled = true;
+    $("prop-evidence-open-entry").hidden = false;
+  };
+  $("prop-evidence-open-entry").onclick = () => {
+    drawer.close();
+    setView("entries", { showBuilder: true });
+  };
+  const history = $("prop-evidence-history");
+  history.textContent = "Loading game logs...";
+  if (!drawer.open) drawer.showModal();
+  const params = new URLSearchParams({ stat: prop.stat, sport: league || "", platform: book });
+  if (Number.isFinite(line)) params.set("line", line);
+  try {
+    const data = await api(`/api/players/${encodeURIComponent(prop.player)}/research?${params}`);
+    if (request !== propEvidenceRequest || !drawer.open) return;
+    const rows = (data.chart || []).filter((row) => row.actual != null && Number.isFinite(Number(row.actual)));
+    if (!rows.length) {
+      history.textContent = "No game logs are available for this stat.";
+      return;
+    }
+    const shown = rows.slice(0, 10);
+    const low = Math.min(0, line ?? 0, ...shown.map((row) => Number(row.actual)));
+    const high = Math.max(low + 1, line ?? 0, ...shown.map((row) => Number(row.actual)));
+    const position = (value) => (value - low) / (high - low) * 100;
+    const classified = Number.isFinite(line) && /^(over|under)$/i.test(direction);
+    const hits = shown.filter((row) => direction.toLowerCase() === "under" ? Number(row.actual) < line : Number(row.actual) > line).length;
+    const pushes = shown.filter((row) => Number(row.actual) === line).length;
+    history.innerHTML = `<p>${classified ? `Historical hits at this line: ${hits}/${shown.length} shown${pushes ? ` (${pushes} on the line)` : ""}` : `${shown.length} game results shown`}</p>
+      <div class="player-research-bars">${shown.map((row) => `<div class="research-bar-row">
+        <span>${escapeHtml(row.game || row.game_date || "Tracked game")}</span>
+        <div class="research-bar research-game-log-bar" aria-hidden="true"><i style="width:${position(Number(row.actual))}%"></i>${Number.isFinite(line) ? `<b class="research-line-marker" style="left:${position(line)}%"></b>` : ""}</div>
+        <strong>${escapeHtml(row.actual)}</strong>
+      </div>`).join("")}</div>`;
+  } catch {
+    if (request === propEvidenceRequest && drawer.open) history.textContent = "Game logs are temporarily unavailable. Close and reopen to retry.";
+  }
 }
 
 function opportunityExplanation(opportunity) {
@@ -3065,6 +3190,7 @@ async function loadTrendingProps() {
         ? "Watch only · verified results unavailable"
         : `Research grade ${escapeHtml(prop.grade || "-")} · ${Number(prop.grade_score || 0).toFixed(0)}/100 · ${confidenceLabel(prop.confidence)}`}${Number(prop.trending_count || 0) > 0 ? ` · ${Number(prop.trending_count).toLocaleString()} trending` : ""}</span>
       <button class="secondary" type="button" data-add-trending-prop="${index}" ${prop.research_only ? 'disabled title="Automatic result verification is not connected yet"' : ""}>${prop.research_only ? "View only" : "Add"}</button>
+      <button class="secondary compact-button" type="button" data-evidence-trending="${index}">Evidence</button>
       ${renderTrendingGradeDetails(prop)}
     </div>
   `).join("") || `<div class="suggestion compact-suggestion"><strong>No graded ${escapeHtml(sport)} props right now.</strong><p>Try another sport or refresh provider data, then load Trending again.</p></div>`;
@@ -3073,6 +3199,9 @@ async function loadTrendingProps() {
   });
   document.querySelectorAll("[data-add-trending-prop]").forEach((button) => {
     button.addEventListener("click", () => addFeedProp(marketState.trendingProps[Number(button.dataset.addTrendingProp)]));
+  });
+  document.querySelectorAll("[data-evidence-trending]").forEach((button) => {
+    button.addEventListener("click", () => openPropEvidence(marketState.trendingProps[Number(button.dataset.evidenceTrending)], { platform, sport }));
   });
 }
 
@@ -4439,7 +4568,7 @@ function renderEntryProps() {
         <td data-label="Line">${gameWinner ? "Wins game" : prop.line}</td>
         <td data-label="Projection">${projection}</td>
         <td data-label="Edge">${edge}</td>
-        <td data-label="Actions"><button class="secondary compact-button" data-edit-prop="${index}">Edit</button><button class="danger compact-button" data-remove-prop="${index}">Remove</button></td>
+        <td data-label="Actions">${gameWinner ? "" : `<button type="button" class="secondary compact-button" data-evidence-entry="${index}">Evidence</button>`}<button class="secondary compact-button" data-edit-prop="${index}">Edit</button><button class="danger compact-button" data-remove-prop="${index}">Remove</button></td>
       </tr>
       <tr class="entry-leg-editor" data-entry-editor="${index}" hidden>
         <td colspan="7">
@@ -4459,6 +4588,9 @@ function renderEntryProps() {
       </tr>
     `;
   }).join("");
+  document.querySelectorAll("[data-evidence-entry]").forEach((button) => {
+    button.addEventListener("click", () => openPropEvidence(state.entryProps[Number(button.dataset.evidenceEntry)], { platform: $("entry-platform")?.value }));
+  });
   document.querySelectorAll("[data-edit-prop]").forEach((button) => {
     button.addEventListener("click", () => {
       const editor = document.querySelector(`[data-entry-editor="${button.dataset.editProp}"]`);
@@ -5458,6 +5590,14 @@ async function placeEntry(triggerButton = $("place-entry")) {
   $("entry-status").textContent = payload.entry_mode === "paper"
     ? `Paper entry #${data.id} saved${data.settlement_tracking === "verified" ? " for verified calibration." : " with manual final-stat verification required."}`
     : `Entry #${data.id} saved as pending${data.tracking_override ? " by user override" : ""}. Bankroll reserved ${money(payload.wager)}.${data.settlement_tracking === "verified" ? "" : " Manual final-stat verification is required for at least one leg."}`;
+  if (payload.entry_mode === "paper") {
+    const ledger = document.createElement("button");
+    ledger.type = "button";
+    ledger.className = "secondary compact-button";
+    ledger.textContent = "Open Results Ledger";
+    ledger.onclick = () => setView("bets");
+    $("entry-status").append(" ", ledger);
+  }
   playCircuitSound("success");
   finishCircuitFeedback(triggerButton, "success");
   if (reviewIsCurrent()) {
@@ -5481,14 +5621,15 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
   const legCount = Number($(legsId).value || 3);
   const controlPrefix = sportId.replace(/-sport$/, "");
   const direction = $(`${controlPrefix}-direction`)?.value || "Both";
+  const lineMode = $(`${controlPrefix}-line-mode`)?.value || "standard";
   const gameKey = $(`${controlPrefix}-games`)?.dataset.selectedGames || "";
-  const historyKey = `${platform}|${sport}|${legCount}|${direction}|${gameKey}`;
+  const historyKey = `${platform}|${sport}|${legCount}|${direction}|${lineMode}|${gameKey}`;
   const recentPropKeys = marketState.generatorRecentProps[historyKey] || [];
   list.innerHTML = `<div class="suggestion">Building ${escapeHtml(platform)} ${legCount}-leg entries...</div>`;
   const avoidQuery = recentPropKeys.length ? `&avoid=${encodeURIComponent(recentPropKeys.join(","))}` : "";
   let data;
   try {
-    data = await api(`/api/entries/suggestions?sport=${encodeURIComponent(sport)}&platform=${encodeURIComponent(platform)}&leg_count=${legCount}&direction=${encodeURIComponent(direction)}&game_key=${encodeURIComponent(gameKey)}${avoidQuery}`, { timeoutMs: 30000 });
+    data = await api(`/api/entries/suggestions?sport=${encodeURIComponent(sport)}&platform=${encodeURIComponent(platform)}&leg_count=${legCount}&direction=${encodeURIComponent(direction)}&line_mode=${encodeURIComponent(lineMode)}&game_key=${encodeURIComponent(gameKey)}${avoidQuery}`, { timeoutMs: 30000 });
   } catch (error) {
     list.innerHTML = `<div class="suggestion"><strong>${escapeHtml(platform)} entries could not be generated.</strong><p>${escapeHtml(humanizeErrorText(error.message))}</p><button class="secondary" type="button" data-retry-generator>Try again</button></div>`;
     list.querySelector("[data-retry-generator]")?.addEventListener("click", () => loadProviderSuggestions(platform, sportId, legsId, listId));
@@ -5501,6 +5642,7 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
   const diversity = data.diversification || {};
   const actionableCount = (data.suggestions || []).filter((suggestion) =>
     suggestion.grade !== "F" && suggestion.release_status?.ok === true).length;
+  const restoredNote = data.restored_provider_board ? '<div class="generator-diversity-note warning"><strong>Saved provider board</strong><span>Paper review only. Refresh the sportsbook before relying on current lines.</span></div>' : "";
   const qualityNote = data.suggestions.length && !actionableCount
     ? `<div class="generator-diversity-note warning"><strong>No cleared entry today</strong><span>These cards are paper-only until full analysis confirms the complete-card probability and live offer evidence.</span></div>`
     : "";
@@ -5510,7 +5652,7 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
         <span>${Number(diversity.reused_props || 0) ? `${Number(diversity.reused_props)} exact picks repeated. Add games or reduce card size for more variety.` : "No exact props repeated across this batch"}${data.performance?.source === "daily_briefing_snapshot" ? " · Briefing shortlist" : ""}</span>
       </div>`
     : "";
-  list.innerHTML = qualityNote + diversityNote + data.suggestions.map((suggestion, index) => `
+  list.innerHTML = restoredNote + qualityNote + diversityNote + data.suggestions.map((suggestion, index) => `
     <div class="suggestion ${gradeClass(suggestion.grade)}">
       <div class="suggestion-top">
         <span class="pill">${escapeHtml(platform)} #${suggestion.rank} · ${suggestion.leg_count} Legs</span>
@@ -6224,10 +6366,11 @@ async function loadGradingReport() {
     <div class="stats-grid">
       <div class="stat-card"><div class="stat-value">${summary.pending_entries || 0}</div><div class="stat-label">Pending</div></div>
       <div class="stat-card"><div class="stat-value">${summary.unknown_legs || 0}</div><div class="stat-label">Unknown Legs</div></div>
-      <div class="stat-card"><div class="stat-value">${pct(summary.positive_clv_rate || 0)}</div><div class="stat-label">Positive CLV</div></div>
-      <div class="stat-card"><div class="stat-value">${Number(summary.average_clv || 0).toFixed(2)}</div><div class="stat-label">Avg CLV</div></div>
-      <div class="stat-card"><div class="stat-value">${summary.quarantined_clv_legs || 0}</div><div class="stat-label">Legacy CLV Excluded</div></div>
+      <div class="stat-card"><div class="stat-value">${summary.clv_available === false ? "—" : pct(summary.positive_clv_rate || 0)}</div><div class="stat-label">Positive CLV</div></div>
+      <div class="stat-card"><div class="stat-value">${summary.clv_available === false ? "—" : Number(summary.average_clv || 0).toFixed(2)}</div><div class="stat-label">Avg CLV</div></div>
+      <div class="stat-card"><div class="stat-value">${summary.clv_available === false ? "—" : Number(summary.quarantined_clv_legs || 0)}</div><div class="stat-label">Legacy CLV Excluded</div></div>
     </div>
+    ${summary.clv_available === false ? '<p class="subtle">No recent CLV calculation. Open the CLV Report in Research to load it.</p>' : ""}
     ${(data.next_actions || []).map((action) => `<p class="subtle">${escapeHtml(action)}</p>`).join("")}
     ${renderGroup("Needs Attention", pending.filter(needsAttention))}
     ${renderGroup("Waiting", pending.filter((entry) => !needsAttention(entry)))}
@@ -6743,7 +6886,8 @@ function renderCompletedEntryHistory(entries) {
         <span><strong>${Number(entry.calibration_legs || 0)}</strong><small>Calibration Legs</small></span>
       </div>
       <details class="ledger-entry-details">
-        <summary>Leg results · ${(entry.props || []).length} legs</summary>
+        <summary>Forecast &amp; results · ${(entry.props || []).length} legs</summary>
+        <p class="subtle">Saved all-legs hit estimate: <strong>${entry.saved_forecast?.all_hit_probability == null ? "Unavailable" : pct(entry.saved_forecast.all_hit_probability)}</strong>${entry.saved_forecast?.model_version ? ` · Model ${escapeHtml(entry.saved_forecast.model_version)}` : ""}</p>
         <div class="entry-leg-history">
         ${(entry.props || []).map(renderCompletedEntryLeg).join("")}
         </div>
@@ -6772,8 +6916,9 @@ function renderCompletedEntryLeg(prop) {
         <strong>${escapeHtml(prop.line)}</strong>
       </div>
       <div>
-        <span>Projection</span>
-        <strong>${prop.projection == null ? "Auto" : Number(prop.projection).toLocaleString()}</strong>
+        <span>Saved projection</span>
+        <strong>${prop.projection == null ? "Unavailable" : Number(prop.projection).toLocaleString()}</strong>
+        <small>Saved estimate: ${prop.confidence == null ? "Unavailable" : pct(prop.confidence)}</small>
       </div>
       <div>
         <span>Final Stat</span>
@@ -7052,9 +7197,41 @@ async function loadPerformance(options = {}) {
   renderGroup("perf-platform", data.by_platform);
   renderSportSuccessPie(data.by_sport);
   renderMonthlyProfit(monthly);
+  renderMonthlyEntryOutcomes(data.monthly_entry_outcomes || {});
   renderPerformanceInsights(data.summary.performance_insights);
   renderEntryPerformance(data.entries);
   renderEntryPlatformProfitability(data.summary.entry_platform_profitability || data.entries.platform_profitability || []);
+}
+
+function renderMonthlyEntryOutcomes(report) {
+  const select = $("monthly-outcomes-month");
+  const target = $("monthly-outcomes");
+  if (!select || !target) return;
+  const months = report.months || [];
+  const previous = select.value;
+  select.innerHTML = months.map((row) => `<option value="${escapeHtml(row.month)}">${escapeHtml(row.label)}</option>`).join("");
+  select.disabled = !months.length;
+  if (months.some((row) => row.month === previous)) select.value = previous;
+  select.onchange = () => {
+    const row = months.find((item) => item.month === select.value);
+    if (!row) {
+      target.textContent = "No saved entries to compare yet.";
+      return;
+    }
+    target.innerHTML = ["Paper", "Paid"].map((mode) => {
+      const cohort = row[mode.toLowerCase()];
+      if (!cohort) return `<p>${mode}: No saved cards</p>`;
+      return `<h3>${mode}</h3>` + ["Cards", "Legs"].map((kind) => {
+        const { wins, losses, neutral, unresolved } = cohort[kind.toLowerCase()];
+        const sample = wins + losses;
+        const rate = sample ? wins / sample * 100 : null;
+        const reference = kind === "Legs" && rate != null && Number.isFinite(report.leg_reference_pct)
+          ? ` · ${(rate - report.leg_reference_pct).toFixed(1)} pts vs 50% reference` : "";
+        return `<p><strong>${kind}:</strong> ${wins} W · ${losses} L · ${neutral} neutral · ${unresolved} unresolved<br><span class="subtle">${rate == null ? "No verified win/loss decisions" : `${pct(rate)} across ${sample} decisions${reference}`}</span></p>`;
+      }).join("");
+    }).join("") + '<p class="subtle">Legs are counted each time they appear on a card. The 50% leg reference is illustrative, not a market or break-even benchmark.</p>';
+  };
+  select.onchange();
 }
 
 function renderMonthlyProfit(monthly) {

@@ -50,6 +50,7 @@ def test_generator_games_lists_only_same_day_identifiable_provider_matchups() ->
         {"league": "WNBA", "game": "Fever vs Liberty", "game_time": "2026-10-15T23:00:00Z", "player": "C"},
         {"league": "WNBA", "game": "Fever", "game_time": "2026-10-15T23:00:00Z", "player": "D"},
     ]
+    props[0].update(stat="Points", line=10.5)
     result = generator_games_payload(
         "WNBA", "PrizePicks",
         fetch_props=lambda *args: props,
@@ -57,6 +58,9 @@ def test_generator_games_lists_only_same_day_identifiable_provider_matchups() ->
     )
     assert {game["key"] for game in result["games"]} == {"WNBA|ACES@STORM", "WNBA|FEVER@LIBERTY"}
     assert sum(game["prop_count"] for game in result["games"]) == 3
+    assert result["coverage"] == {"supported_offers": 1, "unique_players": 1}
+    assert result["unsupported_listed_offer_count"] == 2
+    assert result["games"][0]["supported_player_count"] == 1
     assert {game["key"]: game["player_count"] for game in result["games"]} == {
         "WNBA|ACES@STORM": 2, "WNBA|FEVER@LIBERTY": 1,
     }
@@ -105,6 +109,11 @@ def test_generator_game_and_direction_filter_reach_only_selected_candidates() ->
     )
     assert stale["suggestions"] == []
     assert calls == []
+    props[0]["odds_type"] = "goblin"
+    props[1]["odds_type"] = "demon"
+    entry_suggestions_payload("WNBA", "PrizePicks", 2, line_mode="mixed", **kwargs)
+    assert {row["odds_type"] for row in calls[0][0]} == {"goblin", "demon"}
+    assert calls[0][1]["line_mode"] == "mixed"
 
 
 def test_selected_game_uses_full_board_even_when_briefing_has_enough_players() -> None:

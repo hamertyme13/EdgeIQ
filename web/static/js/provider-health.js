@@ -81,6 +81,7 @@
       } else {
         status.textContent = 'No sportsbook prop feed connected';
       }
+      status.textContent = `Offers: ${status.textContent}`;
     }
 
     async function loadProviderStatus() {

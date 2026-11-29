@@ -54,10 +54,14 @@ def generator_games_payload(
     grouped = props_by_platform(platform, candidates)
     pool_source = (
         "briefing_preview" if any(row.get("_generator_pool_source") == "briefing_preview" for row in candidates)
+        else "saved_provider_board" if any(row.get("_generator_pool_source") == "saved_provider_board" for row in candidates)
         else "provider_cache" if candidates else "unavailable"
     )
     games: dict[str, dict] = {}
     players_by_game: dict[str, set[str]] = {}
+    supported_by_game: dict[str, set[str]] = {}
+    supported_players: set[str] = set()
+    supported_offers = 0
     for _, props in grouped:
         for prop in props:
             key = _generator_game_key(prop)
@@ -69,15 +73,27 @@ def generator_games_payload(
                 "sport": str(prop.get("league") or prop.get("sport") or "").upper(),
                 "game_time": str(prop.get("game_time") or ""),
                 "prop_count": 0,
+                "supported_offer_count": 0,
             })
             game["prop_count"] += 1
             player = canonical_person_key(prop.get("player"))
             if player:
                 players_by_game.setdefault(key, set()).add(player)
+                if prop.get("line") is not None and is_supported_full_game_stat(prop.get("stat")):
+                    identity = f"{game['sport']}|{player}"
+                    supported_players.add(identity)
+                    supported_by_game.setdefault(key, set()).add(identity)
+                    supported_offers += 1
+                    game["supported_offer_count"] += 1
     for key, game in games.items():
         game["player_count"] = len(players_by_game.get(key, set()))
+        game["supported_player_keys"] = sorted(supported_by_game.get(key, set()))
+        game["supported_player_count"] = len(game["supported_player_keys"])
     return {"games": sorted(games.values(), key=lambda row: (row["game_time"], row["game"])),
             "platform": platform, "sport": sport_filter or "All Sports", "pool_source": pool_source,
+            "coverage": {"supported_offers": supported_offers, "unique_players": len(supported_players)},
+            "board_saved_at": max((str(row.get("provider_board_saved_at") or "") for row in candidates), default=""),
+            "unsupported_listed_offer_count": sum(game["prop_count"] for game in games.values()) - supported_offers,
             "unlisted_offer_count": len(candidates) - sum(game["prop_count"] for game in games.values())}
 
 
@@ -393,6 +409,7 @@ def entry_suggestions_payload(
     direction_filter: str = "Both",
     game_key: str = "",
     prefer_broad_pool: bool = False,
+    line_mode: str = "standard",
 ) -> dict:
     started = time.perf_counter()
     sport_filter = _sport_filter(sport)
@@ -406,6 +423,20 @@ def entry_suggestions_payload(
         )
     if direction_filter not in {"Both", "Over", "Under"}:
         raise RecommendationRequestError("Choose Both, Over, or Under for the direction filter.")
+    if line_mode not in {"standard", "goblin", "demon", "mixed"} or (line_mode != "standard" and entry_platform != "PrizePicks"):
+        raise RecommendationRequestError("Choose a valid PrizePicks line type.")
+    if line_mode in {"demon", "mixed"} and direction_filter == "Under":
+        raise RecommendationRequestError("Demon lines are Over only. Choose Overs or Both.")
+
+    def filter_lines(rows: list[dict]) -> list[dict]:
+        if entry_platform != "PrizePicks":
+            return rows
+        allowed = {"goblin", "demon"} if line_mode == "mixed" else {line_mode}
+        return [row for row in rows if str(
+            row.get("line_offer_type") or row.get("odds_type") or "standard"
+        ).strip().lower() in allowed and (line_mode != "standard" or not any(
+            row.get(flag) for flag in ("adjusted_line", "adjusted_odds", "is_premium_line", "is_discounted_line")
+        ))]
     selected_game_keys = {key.strip() for key in game_key.split(",") if key.strip()}
     if len(selected_game_keys) > 64 or len(game_key) > 8192 or any(len(key) > 160 for key in selected_game_keys):
         raise RecommendationRequestError("Choose up to 64 games from today's available matchups.")
@@ -456,11 +487,12 @@ def entry_suggestions_payload(
         )
     if selected_game_keys:
         raw_props = [prop for prop in raw_props if _generator_game_key(prop) in selected_game_keys]
+    raw_props = filter_lines(raw_props)
     source = "daily_briefing_snapshot"
     live_props: list[dict] | None = None
     coverage_target = leg_count * 5 if prefer_broad_pool else leg_count
-    if selected_game_keys or _distinct_player_count(raw_props) < coverage_target:
-        live_props = fetch_props(entry_platform, sport_filter)
+    if line_mode != "standard" or selected_game_keys or _distinct_player_count(raw_props) < coverage_target:
+        live_props = filter_lines(fetch_props(entry_platform, sport_filter))
         if selected_game_keys:
             live_props = [prop for prop in live_props if _generator_game_key(prop) in selected_game_keys]
         if prefer_broad_pool and not selected_game_keys:
@@ -469,16 +501,16 @@ def entry_suggestions_payload(
             wider_board = same_day_players(live_props) > same_day_players(raw_props)
         else:
             wider_board = _distinct_player_count(live_props) > _distinct_player_count(raw_props)
-        if selected_game_keys or wider_board:
+        if line_mode != "standard" or selected_game_keys or wider_board:
             raw_props = live_props
             source = "live_provider_board"
     cache_key = (
-        entry_platform, sport_filter or "ALL", int(leg_count), direction_filter, tuple(sorted(selected_game_keys)),
+        entry_platform, sport_filter or "ALL", int(leg_count), direction_filter, line_mode, tuple(sorted(selected_game_keys)),
         tuple(sorted(avoid_prop_keys or set())), id(suggest),
         tuple(
             (str(prop.get("platform") or ""), str(prop.get("player") or ""), str(prop.get("stat") or ""),
              float(prop.get("line") or 0.0), str(prop.get("direction") or ""),
-             str(prop.get("offer_snapshot_id") or ""))
+             str(prop.get("offer_snapshot_id") or ""), str(prop.get("_generator_pool_source") or ""))
             for prop in raw_props[:150]
         ),
     )
@@ -493,7 +525,7 @@ def entry_suggestions_payload(
         return payload
     platform_pairs = props_by_platform(entry_platform, raw_props)
     if not platform_pairs and source == "daily_briefing_snapshot":
-        raw_props = live_props if live_props is not None else fetch_props(entry_platform, sport_filter)
+        raw_props = live_props if live_props is not None else filter_lines(fetch_props(entry_platform, sport_filter))
         if selected_game_keys:
             raw_props = [prop for prop in raw_props if _generator_game_key(prop) in selected_game_keys]
         platform_pairs = props_by_platform(entry_platform, raw_props)
@@ -563,11 +595,11 @@ def entry_suggestions_payload(
             },
         }
     suggestions = _generate_entry_suggestions(
-        platform_pairs, sport, leg_count, suggest, avoid_prop_keys or set(), direction_filter,
+        platform_pairs, sport, leg_count, suggest, avoid_prop_keys or set(), direction_filter, line_mode,
     )
     if not suggestions and source == "daily_briefing_snapshot":
         if live_props is None:
-            live_props = fetch_props(entry_platform, sport_filter)
+            live_props = filter_lines(fetch_props(entry_platform, sport_filter))
             if selected_game_keys:
                 live_props = [prop for prop in live_props if _generator_game_key(prop) in selected_game_keys]
         live_pairs = props_by_platform(entry_platform, live_props)
@@ -578,7 +610,14 @@ def entry_suggestions_payload(
             suggestions = _generate_entry_suggestions(
                 platform_pairs, sport, leg_count, suggest, avoid_prop_keys or set(), direction_filter,
             )
+    restored_board = any(prop.get("_generator_pool_source") == "saved_provider_board" for prop in raw_props)
     serialized = [serialize_suggestion(suggestion) for suggestion in suggestions]
+    if restored_board:
+        for suggestion in serialized:
+            suggestion["release_status"] = {
+                **(suggestion.get("release_status") or {}), "ok": False,
+                "message": "Saved provider board. Refresh the sportsbook before paid review.",
+            }
     seen_keys: set[str] = set()
     reused_count = 0
     for suggestion in serialized:
@@ -600,6 +639,7 @@ def entry_suggestions_payload(
         "game_keys": sorted(selected_game_keys),
         "maximum_legs": maximum_legs,
         "available_players": available_players,
+        "restored_provider_board": restored_board,
         "diversification": {
             "enabled": True,
             "unique_props": len(seen_keys),
@@ -618,6 +658,8 @@ def entry_suggestions_payload(
             "source": source,
         },
         "message": (
+            "Not enough eligible offers for that line mix and card size. Try fewer legs or more games."
+            if not serialized and line_mode != "standard" else
             f"Only {available_players} distinct players have same-day {entry_platform} props for this filter; a {leg_count}-leg card needs {leg_count}. Try fewer legs, more games, or another sport."
             if not serialized and available_players < leg_count else
             "Same-day lines were found, but no card cleared the current evidence, correlation, and diversification filters. Try fewer legs or a paper entry."
@@ -639,6 +681,7 @@ def _generate_entry_suggestions(
     suggest: Callable[..., list],
     avoid_prop_keys: set[str],
     direction_filter: str = "Both",
+    line_mode: str = "standard",
 ) -> list:
     suggestions = []
     for platform_model, props in platform_pairs:
@@ -663,6 +706,8 @@ def _generate_entry_suggestions(
                 remaining.append(prop)
         bounded_props = (first_per_player + remaining)[:limit]
         options: dict = {"direction_filter": direction_filter} if direction_filter != "Both" else {}
+        if line_mode != "standard":
+            options["line_mode"] = line_mode
         if sport != "All Sports":
             options["candidate_pool_limit"] = min(40, max(15, 5 * leg_count, 32 if direction_filter != "Both" else 0))
         suggestions.extend(

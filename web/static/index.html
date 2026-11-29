@@ -991,6 +991,10 @@
                         <select id="prizepicks-generator-direction" aria-label="PrizePicks direction">
                           <option value="Both">Overs and Unders</option><option value="Over">Only Overs</option><option value="Under">Only Unders</option>
                         </select>
+                        <select id="prizepicks-generator-line-mode" aria-label="PrizePicks line type">
+                          <option value="standard">Standard lines</option><option value="goblin">All Goblin</option>
+                          <option value="demon">All Demon</option><option value="mixed">Goblin + Demon</option>
+                        </select>
                         <details class="generator-games" id="prizepicks-generator-game-picker"><summary id="prizepicks-generator-game-summary">All games today</summary><div class="generator-game-controls"><select id="prizepicks-generator-time" aria-label="PrizePicks kickoff time"><option value="">All kickoff times</option></select><div class="button-row"><button type="button" class="secondary" data-select-generator-games="prizepicks">Select shown</button><button type="button" class="secondary" data-clear-generator-games="prizepicks">Clear</button></div><div id="prizepicks-generator-games" class="generator-game-options" role="group" aria-label="PrizePicks games today">Load games to choose matchups.</div></div></details>
                         <button class="secondary" type="button" data-load-generator-games="prizepicks">Load Games</button>
                         <button id="generate-prizepicks">Generate PrizePicks</button>
@@ -1849,6 +1853,11 @@
               <button id="refresh-performance" class="secondary" type="button">Refresh</button>
             </div>
             <details class="results-monthly-history">
+              <summary>Monthly card and leg outcomes</summary>
+              <label>Placement month <select id="monthly-outcomes-month"></select></label>
+              <div id="monthly-outcomes" aria-live="polite"></div>
+            </details>
+            <details class="results-monthly-history">
               <summary>Monthly log</summary>
               <div class="two-col monthly-profit-layout">
                 <div>
@@ -2068,7 +2077,7 @@
         document.write('<script src="js/alerts.js"><\/script>');
       }
     </script>
-    <script src="/static/js/provider-health.js?v=20261121-results-workflow"></script>
+    <script src="/static/js/provider-health.js?v=20261127-prizepicks-line-types"></script>
     <script>
       if (!window.EdgeIQProviderHealth) {
         document.write('<script src="js/provider-health.js"><\/script>');
@@ -2078,7 +2087,22 @@
     <script src="/static/js/market-model-timeline.js?v=20261007-timeline-series"></script>
     <script src="/static/js/entry-summary.js?v=20261122-break-even"></script>
     <script src="/static/js/player-workspace.js?v=20261121-past-hits"></script>
-    <script src="/static/app.js?v=20261122-generator-coverage"></script>
+    <dialog id="prop-evidence" class="prop-evidence" aria-labelledby="prop-evidence-title">
+      <form method="dialog"><button class="secondary compact-button" aria-label="Close prop evidence" autofocus>Close</button></form>
+      <h2 id="prop-evidence-title"></h2>
+      <p id="prop-evidence-offer"></p>
+      <p id="prop-evidence-freshness" class="subtle"></p>
+      <p id="prop-evidence-model"></p>
+      <div id="prop-evidence-reasons"></div>
+      <div id="prop-evidence-paper-actions" hidden>
+        <button id="prop-evidence-add-paper" type="button">Add to Paper Card</button>
+        <button id="prop-evidence-open-entry" class="secondary" type="button" hidden>Open Entry Builder</button>
+        <p id="prop-evidence-paper-status" class="subtle" role="status"></p>
+      </div>
+      <section id="prop-evidence-history" aria-live="polite"></section>
+      <button id="prop-evidence-details" class="secondary" type="button" hidden>Recommendation details</button>
+    </dialog>
+    <script src="/static/app.js?v=20261127-prizepicks-line-types"></script>
     <script>
       if (!window.EdgeIQLoaded) {
         document.write('<script src="app.js"><\/script>');

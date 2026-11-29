@@ -119,6 +119,7 @@ from services.ollama_client import (
     ollama_vision_structured,
 )
 from services.operation_lock import named_operation_lock
+from services.provider_board_cache import load_provider_board, save_provider_board
 from services.sqlite_wal_maintenance import checkpoint_large_wal
 from utils.entity_normalization import canonical_matchup_key, canonical_person_key, same_person
 from utils.logging_config import configure_logging
@@ -633,7 +634,7 @@ _BACKTEST_LOCK = threading.RLock()
 _TRENDING_PROPS_CACHE: TTLMap[tuple, dict] = TTLMap(max_size=64)
 _PREDICTION_EVIDENCE_CACHE: TTLCache[list[dict]] = TTLCache()
 _PREDICTION_EVIDENCE_LOCK = threading.RLock()
-_MODEL_HEALTH_CACHE: TTLCache[dict] = TTLCache()
+_MODEL_HEALTH_CACHE: TTLCache[tuple[tuple, dict]] = TTLCache()
 _MODEL_HEALTH_LOCK = threading.RLock()
 _DATA_HEALTH_CACHE: TTLCache[dict] = TTLCache()
 _DATA_HEALTH_COMPACT_CACHE: TTLCache[dict] = TTLCache()
@@ -1871,6 +1872,11 @@ def _fetch_platform_props(
                 time.monotonic() + PROP_FETCH_CACHE_SECONDS,
                 [dict(prop) for prop in props],
             )
+        if os.getenv("EDGEIQ_DESKTOP_INSTANCE") == "1":
+            try:
+                save_provider_board(canonical, sport_filter, props)
+            except OSError:
+                _log.warning("Could not retain the %s provider board for startup", canonical, exc_info=True)
         if not defer_archive:
             _PROVIDER_ARCHIVE_EXECUTOR.submit(
                 _record_line_snapshots,
@@ -7092,11 +7098,12 @@ def _prop_risk_profile(prop: dict) -> dict:
 
 def _model_health_payload() -> dict:
     with _MODEL_HEALTH_LOCK:
+        revision = EntryRepository.settlement_revision()
         cached = _MODEL_HEALTH_CACHE.get_or_none()
-        if cached is not None:
-            return dict(cached)
+        if cached is not None and cached[0] == revision:
+            return dict(cached[1])
         payload = build_model_health_payload(ai_status())
-        _MODEL_HEALTH_CACHE.set(dict(payload), ttl=30.0)
+        _MODEL_HEALTH_CACHE.set((revision, dict(payload)), ttl=300.0)
         return payload
 
 
@@ -7441,7 +7448,7 @@ def _props_by_platform(platform: str) -> list[tuple[Platform, list[dict]]]:
     return platforms
 
 
-def _props_by_platform_from_props(platform: str, props: list[dict]) -> list[tuple[Platform, list[dict]]]:
+def _props_by_platform_from_props(platform: str, props: list[dict], *, preserve_alternates: bool = False) -> list[tuple[Platform, list[dict]]]:
     selected = {_canonical_platform(platform_name) for platform_name in _selected_entry_platforms(platform)}
     grouped: dict[str, list[dict]] = {}
     for prop in props:
@@ -7452,7 +7459,8 @@ def _props_by_platform_from_props(platform: str, props: list[dict]) -> list[tupl
             continue
         grouped.setdefault(platform_name, []).append(prop)
     return [
-        (_entry_platform_from_text(platform_name), _prefer_standard_provider_offers(rows))
+        (_entry_platform_from_text(platform_name),
+         [row for row in rows if _offer_line_is_usable(row)] if preserve_alternates else _prefer_standard_provider_offers(rows))
         for platform_name, rows in grouped.items()
         if rows
     ]
@@ -7479,6 +7487,12 @@ def _generator_game_cached_props(platform: str, sport_filter: str | None) -> lis
         ]
         if rows:
             return rows
+    if os.getenv("EDGEIQ_DESKTOP_INSTANCE") == "1":
+        saved = [row for name in _selected_entry_platforms(platform)
+                 for row in load_provider_board(_canonical_platform(name), sport_filter)]
+        saved = [row for row in saved if _is_prop_on_entry_day(row) and _game_has_not_started(row)]
+        if saved:
+            return saved
     briefing = _cached_daily_briefing_payload(platform, sport_filter, cached_only=True)
     selected = {_canonical_platform(name) for name in _selected_entry_platforms(platform)}
 
@@ -9649,7 +9663,7 @@ def _live_line_for_prop(
 
 def _grading_report_payload(compact: bool = False) -> dict:
     pending = EntryRepository.pending()
-    all_entries = EntryRepository.all()
+    all_entries = [] if compact else EntryRepository.all()
     completed = [entry for entry in all_entries if entry.get("status") == "Settled"]
     pending_rows = [_entry_progress_payload(entry, include_market_detail=False) for entry in pending[:12]]
     repair_cards = EntryRepository.recent_settled_with_unresolved_legs(
@@ -9696,14 +9710,16 @@ def _grading_report_payload(compact: bool = False) -> dict:
         for prop in entry.get("props", [])
         if prop.get("final_source") and prop.get("final_source") not in {"projection_estimate", "unmatched"}
     ]
-    clv = clv_report()
+    counts = EntryRepository.settlement_summary_counts() if compact else {
+        "completed_entries": len(completed), "unknown_legs": len(unknown_legs), "verified_legs": len(verified_legs),
+    }
+    clv = ((_CLV_REPORT_CACHE.get_or_none() or _TRUST_CLV_CACHE.get_or_none() or {}) if compact else clv_report())
     payload = {
         "summary": {
             "pending_entries": len(pending),
-            "completed_entries": len(completed),
-            "unknown_legs": len(unknown_legs),
-            "verified_legs": len(verified_legs),
-            "verification_rate": round((len(verified_legs) / max(1, len(verified_legs) + len(unknown_legs))) * 100, 1),
+            **counts,
+            "verification_rate": round((counts["verified_legs"] / max(1, counts["verified_legs"] + counts["unknown_legs"])) * 100, 1),
+            "clv_available": bool(clv),
             "average_clv": clv.get("average_clv", 0.0),
             "positive_clv_rate": clv.get("positive_clv_rate", 0.0),
             "tracked_clv_legs": clv.get("tracked_legs", 0),
@@ -9722,7 +9738,7 @@ def _grading_report_payload(compact: bool = False) -> dict:
             }
             for row in repair_cards
         ],
-        "next_actions": _grading_next_actions(len(unknown_legs), clv),
+        "next_actions": _grading_next_actions(counts["unknown_legs"], clv),
     }
     if not compact:
         payload["completed"] = completed_rows
@@ -13855,6 +13871,10 @@ def _serialize_bet_history_entry(
 ) -> dict:
     props = entry.get("props") or []
     evidence_by_prop = settlement_evidence or {}
+    snapshot = _safe_json_loads(entry.get("audit_snapshot") or "")
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    model_payout = snapshot.get("model_payout_analysis")
+    all_hit = model_payout.get("all_hit_probability") if isinstance(model_payout, dict) else None
     calibration_legs = [
         prop for prop in props
         if prop.get("final_result") in {"Win", "Loss"} and prop.get("final_source") != "projection_estimate"
@@ -13875,6 +13895,10 @@ def _serialize_bet_history_entry(
         "settled_at": iso_utc(entry.get("settled_at")),
         "average_confidence": entry.get("average_confidence", 0.0),
         "average_edge": entry.get("average_edge", 0.0),
+        "saved_forecast": {
+            "model_version": snapshot.get("model_version") or None,
+            "all_hit_probability": all_hit if type(all_hit) in (int, float) and 0 <= all_hit <= 100 else None,
+        },
         "calibration_legs": len(calibration_legs),
         "props": [
             {
@@ -14407,7 +14431,7 @@ configure_recommendation_router(
         auto_paper=lambda payload: _auto_paper_calibration(payload),
         start_auto_paper=lambda payload: _start_auto_paper_calibration_job(payload),
         paper_calibration_status=lambda: _paper_calibration_status_payload(),
-        entry_suggestions=lambda sport, platform, leg_count, avoid_prop_keys, direction, game_key: build_entry_suggestions_payload(
+        entry_suggestions=lambda sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode: build_entry_suggestions_payload(
             sport,
             platform,
             leg_count,
@@ -14424,6 +14448,7 @@ configure_recommendation_router(
             props_by_platform=lambda selected_platform, props: _props_by_platform_from_props(
                 selected_platform,
                 props,
+                **({"preserve_alternates": True} if line_mode != "standard" else {}),
             ),
             mixed_risk=lambda props, selected_sport, platform_model: _mixed_risk_suggestions(
                 props,
@@ -14436,6 +14461,7 @@ configure_recommendation_router(
             direction_filter=direction,
             game_key=game_key,
             prefer_broad_pool=True,
+            line_mode=line_mode,
         ),
         generator_games=lambda sport, platform: build_generator_games_payload(
             sport,

@@ -5,7 +5,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from analytics.card_outcome_audit import audit_card_outcomes
@@ -620,6 +620,30 @@ class EntryRepository:
         with SessionLocal() as session:
             EntryRepository._store_leg_results(session, entry_id, leg_results, resolved_only=True)
             session.commit()
+
+    @staticmethod
+    def settlement_revision() -> tuple:
+        """A cheap cache key for new cards and newly settled or regraded legs."""
+        EntryRepository._ensure_schema()
+        with SessionLocal() as session:
+            entries = session.query(func.count(EntryModel.id), func.max(EntryModel.settled_at)).one()
+            predictions = session.query(
+                func.count(PredictionRecordModel.settled_at), func.max(PredictionRecordModel.settled_at),
+            ).one()
+            return (*entries, *predictions)
+
+    @staticmethod
+    def settlement_summary_counts() -> dict[str, int]:
+        """Aggregate compact settlement metrics without loading historical cards."""
+        EntryRepository._ensure_schema()
+        prop = EntryPropModel
+        with SessionLocal() as session:
+            completed = session.query(func.count(EntryModel.id)).filter_by(status="Settled").scalar()
+            unknown, verified = session.query(
+                func.count().filter(or_(prop.final_result.is_(None), prop.final_result == ""), prop.actual.is_(None)),
+                func.count().filter(prop.final_source.notin_(("", "projection_estimate", "unmatched"))),
+            ).select_from(prop).join(EntryModel, EntryModel.id == prop.entry_id).filter(EntryModel.status == "Settled").one()
+            return {"completed_entries": int(completed or 0), "unknown_legs": int(unknown), "verified_legs": int(verified)}
 
     @staticmethod
     def recent_settled_with_unresolved_legs(since: datetime, limit: int = 40) -> list[dict]:

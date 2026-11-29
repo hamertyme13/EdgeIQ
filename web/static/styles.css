@@ -7773,3 +7773,23 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   .global-health-strip.expanded > span { flex: 1 1 100%; white-space: normal; }
   .ask-options .copilot-fields, .ask-options .model-evaluation-row { grid-template-columns: 1fr; }
 }
+.prop-evidence {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(100%, 30rem);
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  padding: 1rem;
+  box-sizing: border-box;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--panel, #192227);
+  color: var(--text, #eef3f3);
+  border: 1px solid #41525a;
+}
+
+.prop-evidence::backdrop { background: rgb(0 0 0 / 55%); }
+.prop-evidence > form { display: flex; justify-content: flex-end; }
+.prop-evidence .research-bar-row { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; }

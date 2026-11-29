@@ -87,10 +87,10 @@ const module = global.EdgeIQProviderHealth.create({$,api:async()=>({providers,su
   state.providerRefreshInProgress = false;
   providers = [{name:'PrizePicks',status:'fresh',configured:true,producing_data:true}];
   await module.loadProviderStatus();
-  assert.equal($('today-provider-status').textContent,'1 sportsbook feed fresh');
+  assert.equal($('today-provider-status').textContent,'Offers: 1 sportsbook feed fresh');
   providers = [{name:'ESPN public',status:'fresh',configured:true,producing_data:true}];
   await module.loadProviderStatus();
-  assert.equal($('today-provider-status').textContent,'No sportsbook prop feed connected');
+  assert.equal($('today-provider-status').textContent,'Offers: No sportsbook prop feed connected');
 })().catch(error => {console.error(error);process.exitCode=1;});
 """
     subprocess.run(["node", "-e", script], check=True)

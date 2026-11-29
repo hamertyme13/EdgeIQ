@@ -42,6 +42,7 @@ def performance_payload(*, refresh: bool = False) -> dict:
         "by_platform": stats.get("by_platform", {}),
         "entries": stats.get("entries", {}),
         "monthly_profit": stats.get("monthly_profit", {}),
+        "monthly_entry_outcomes": stats.get("monthly_entry_outcomes", {}),
         "summary": stats,
     }
     with _performance_cache_lock:
