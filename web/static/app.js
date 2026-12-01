@@ -4945,6 +4945,8 @@ function renderAnalysis(data) {
     : evidence.legs?.length ? "Review needed" : "Unavailable";
   const lead = release.summary || rec.reason || "EdgeIQ reviewed the entry against its current evidence.";
   const analyzedProp = data.entry?.props?.[0] || {};
+  const kelly = data.kelly_preview;
+  const stake = data.stake_guidance;
   window.EdgeIQBeta?.setAnalysisContext({
     prediction_record_id: analyzedProp.prediction_record_id || null,
     entry_id: data.entry?.id || null,
@@ -4976,6 +4978,12 @@ function renderAnalysis(data) {
           : ""}
       </div>`;
   };
+  const kellyMarkup = kelly && stake ? `<section class="entry-analysis-section"><h3>Suggested stake</h3>
+    <p><strong>${money(stake.stake)}</strong> · ${escapeHtml(stake.message)}</p>
+    ${stake.message !== kelly.message ? `<p><strong>Quarter Kelly:</strong> ${kelly.stake > 0 ? money(kelly.stake) + " · " : ""}${escapeHtml(kelly.message)}</p>` : ""}
+    <p class="subtle">Available ${money(kelly.available_bankroll)} · Reserved ${money(kelly.reserved_bankroll)} · Remaining open exposure allowance ${money(kelly.remaining_open_exposure)}</p>
+    ${kelly.provider_available_balance != null ? `<p class="subtle">Entered sportsbook balance: ${money(kelly.provider_available_balance)}</p>` : ""}
+  </section>` : "";
   const correctionLegs = corrections.legs || [];
   const correctionRows = correctionLegs.filter((leg) => ["flip", "remove"].includes(leg.action)).map(renderCorrection).join("");
   const unchangedRows = correctionLegs.filter((leg) => !["flip", "remove"].includes(leg.action)).map(renderCorrection).join("");
@@ -5038,6 +5046,7 @@ function renderAnalysis(data) {
       <div>
         <p class="eyebrow">EdgeIQ decision</p>
         <h2>${escapeHtml(release.verdict || rec.action || "Review")}</h2>
+        ${kellyMarkup}
         ${analysisBulletList(
           lead,
           "analysis-bullet-list entry-analysis-lead",

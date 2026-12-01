@@ -7019,8 +7019,8 @@ def _stake_recommendation_for_props(props: list[dict], trust: dict) -> dict:
     elif strategy["mode"] == "aggressive":
         amount = min(bankroll * float(strategy["max_wager_pct"]) / 100, float(strategy["unit_size"]) * 2.0) * (0.75 + trust_score / 200)
     elif strategy["mode"] == "kelly":
-        avg_probability = sum(float(prop.get("hit_rate", {}).get("estimated_hit_rate") or prop.get("confidence") or 50) for prop in props) / len(props)
-        amount = suggested_wager(-110, avg_probability / 100, bankroll) * risk_multiplier
+        return {"mode": "kelly", "amount": 0.0, "unit_label": "Sizing withheld",
+                "reason": "Kelly needs a verified complete-card probability and payout. Review the card in Entry Builder."}
     else:
         amount = float(strategy["unit_size"]) * risk_multiplier * (0.75 + trust_score / 200)
     cap = bankroll * float(strategy["max_wager_pct"]) / 100
@@ -12059,6 +12059,25 @@ def _entry_analysis(entry: Entry, payload: EntryPayload | None = None) -> dict:
     payout = (platform_value or {}).get("authoritative_economics") or model_payout
     model_result = entry_recommendation(entry, payout)
     release_verdict = _entry_release_verdict(payload, model_result, risk_guardrails, platform_value)
+    strategy = _bankroll_strategy() if payload else {}
+    kelly_preview = None
+    stake_guidance = None
+    if payload:
+        paid_allowed = release_verdict["paid_allowed"] and not loss_protection.get("active") and not strategy.get("paper_first")
+        selected = next((row for row in (platform_value or {}).get("platforms", [])
+                         if row.get("platform") == (platform_value or {}).get("selected_platform")), {})
+        kelly_preview = entry_kelly_preview(
+            dashboard=_cached_dashboard_stats(), strategy=strategy,
+            payout=selected.get("payout_analysis") or {},
+            provider_evidence=selected.get("payout_evidence") or {},
+            probability_verified=False,  # No release-qualified complete-card probability is attached yet.
+            paid_allowed=paid_allowed, paper=payload.entry_mode == "paper",
+            provider_available_balance=payload.provider_available_balance,
+        )
+        stake_guidance = entry_stake_guidance(
+            strategy=strategy, kelly=kelly_preview, paid_allowed=paid_allowed,
+            paper=payload.entry_mode == "paper", leg_count=len(entry.props),
+        )
     corrections = _entry_correction_plan(entry, payload)
     result = {
         **model_result,
@@ -12090,6 +12109,8 @@ def _entry_analysis(entry: Entry, payload: EntryPayload | None = None) -> dict:
         "loss_protection": loss_protection,
         "payout_analysis": payout,
         "model_payout_analysis": model_payout,
+        "kelly_preview": kelly_preview,
+        "stake_guidance": stake_guidance,
         "release_verdict": release_verdict,
         "corrections": corrections,
     }

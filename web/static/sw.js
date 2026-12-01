@@ -1,4 +1,4 @@
-const CACHE_NAME = "edgeiq-shell-20261127-prizepicks-line-types";
+const CACHE_NAME = "edgeiq-shell-20261130-stake-balance";
 const SHELL_ASSETS = [
   "/",
   "/static/index.html",
