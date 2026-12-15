@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from data.providers.cache import get_json
 from repository.repositories.final_stats_repository import FinalStatsRepository
 from repository.repositories.plausibility_rejection_repository import PlausibilityRejectionRepository
-from utils.entity_normalization import canonical_matchup_key, canonical_person_key
+from utils.entity_normalization import canonical_matchup_key, canonical_person_key, canonical_team_key
 from utils.prop_plausibility import PlausibilityResult
 
 _log = logging.getLogger(__name__)
@@ -262,17 +262,19 @@ def find_game_outcome(prop: dict) -> dict | None:
         game_date = datetime.fromisoformat(game_time.replace("Z", "+00:00")).astimezone(_SLATE_TIME_ZONE).date()
     except (TypeError, ValueError):
         return None
-    requested_game = canonical_matchup_key(game, _TEAM_ALIASES)
-    selected_key = canonical_person_key(selected_team)
+    requested_game = canonical_matchup_key(game, _TEAM_ALIASES, sport=sport_key)
+    selected_key = canonical_team_key(selected_team, _TEAM_ALIASES, sport=sport_key)
     scoreboard = _scoreboard(path, game_date, ttl_seconds=120)
     for event in scoreboard.get("events", []):
         competition = _first(event.get("competitions", []))
         status = (competition.get("status", {}) if competition else {}).get("type", {})
-        if not status.get("completed") or canonical_matchup_key(_event_matchup(event), _TEAM_ALIASES) != requested_game:
+        if not status.get("completed") or canonical_matchup_key(
+            _event_matchup(event), _TEAM_ALIASES, sport=sport_key,
+        ) != requested_game:
             continue
         competitors = competition.get("competitors", []) if competition else []
         selected = next((row for row in competitors if selected_key in {
-            canonical_person_key((row.get("team") or {}).get(label))
+            canonical_team_key((row.get("team") or {}).get(label), _TEAM_ALIASES, sport=sport_key)
             for label in ("displayName", "shortDisplayName", "name", "abbreviation")
             if (row.get("team") or {}).get(label)
         }), None)
@@ -423,13 +425,14 @@ def fetch_missing_entry_dnp_stats(
 
 
 def _prop_matches_event(prop: dict, matchup: str, game_date: date) -> bool:
-    matchup_key = canonical_matchup_key(matchup, _TEAM_ALIASES)
+    sport = prop.get("sport")
+    matchup_key = canonical_matchup_key(matchup, _TEAM_ALIASES, sport=sport)
     requested_game = str(prop.get("game") or "")
-    requested_key = canonical_matchup_key(requested_game, _TEAM_ALIASES)
-    team_key = _TEAM_ALIASES.get(str(prop.get("team") or "").upper(), str(prop.get("team") or "").upper())
-    full_matchup = any(token in requested_game.upper() for token in ("@", " VS ", " VS. ", " VERSUS "))
-    game_matches = requested_key == matchup_key if full_matchup else requested_key in matchup_key
-    if not team_key or not requested_key or team_key not in matchup_key or not game_matches:
+    requested_key = canonical_matchup_key(requested_game, _TEAM_ALIASES, sport=sport)
+    team_key = canonical_team_key(prop.get("team"), _TEAM_ALIASES, sport=sport)
+    event_teams = matchup_key.split("@")
+    game_matches = requested_key == matchup_key if "@" in requested_key else requested_key in event_teams
+    if not team_key or not requested_key or team_key not in event_teams or not game_matches:
         return False
     game_time = str(prop.get("game_time") or "").strip()
     if not game_time:

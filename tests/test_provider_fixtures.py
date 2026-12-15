@@ -111,6 +111,19 @@ def test_espn_event_matching_normalizes_provider_team_aliases() -> None:
     assert espn._prop_matches_event(prop, "CHI@GS", date(2026, 8, 12)) is True
 
 
+def test_espn_event_matching_requires_exact_league_team_and_opponent() -> None:
+    day = date(2026, 12, 14)
+    prop = {"sport": "NFL", "team": "JAC", "game": "PIT versus JAC"}
+
+    assert espn._prop_matches_event(prop, "PIT@JAX", day)
+    assert not espn._prop_matches_event({**prop, "sport": "NCAAF"}, "PIT@JAX", day)
+    assert not espn._prop_matches_event({**prop, "game": "PHI @ JAC"}, "PIT@JAX", day)
+    assert not espn._prop_matches_event({**prop, "team": "IT"}, "PIT@JAX", day)
+    assert not espn._prop_matches_event(
+        {**prop, "game_time": "2026-12-10T20:00:00Z"}, "PIT@JAX", day,
+    )
+
+
 def test_espn_mlb_final_fixture_preserves_identity_and_scoring() -> None:
     summary = json.loads((FIXTURE_DIR / "espn_mlb_final.json").read_text(encoding="utf-8"))
 

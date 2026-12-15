@@ -301,7 +301,7 @@ def _deduplicate_history(rows: list[dict]) -> list[dict]:
     seen: set[tuple[str, str]] = set()
     for row in rows:
         game_date = str(row.get("game_date") or "").strip()[:10]
-        matchup = _game_key(row.get("game"))
+        matchup = _game_key(row.get("game"), row.get("sport"))
         if game_date or matchup:
             key = (game_date, matchup)
             if key in seen:
@@ -355,7 +355,10 @@ def _best_matching_row(
     placed_date: str | None = None,
     allow_unique_date_fallback: bool = False,
 ) -> FinalPlayerStatModel | None:
-    rows = [row for row in rows if _matching_team(team, getattr(row, "team", ""))]
+    if not rows:
+        return None
+    sport = getattr(rows[0], "sport", "")
+    rows = [row for row in rows if _matching_team(team, getattr(row, "team", ""), sport)]
     if not rows:
         return None
     rows = sorted(
@@ -371,10 +374,10 @@ def _best_matching_row(
     if not requested_game:
         if placed_date and not target_date:
             same_day = [row for row in rows if str(row.game_date or "") == placed_date]
-            team_key = _game_key(team)
+            team_key = _game_key(team, sport)
             if team_key:
-                same_day = [row for row in same_day if team_key in _game_key(row.game)]
-            game_keys = {_game_key(row.game) for row in same_day if _game_key(row.game)}
+                same_day = [row for row in same_day if team_key in _game_key(row.game, sport).split("@")]
+            game_keys = {_game_key(row.game, sport) for row in same_day} - {""}
             outcomes = {
                 (getattr(row, "actual", None), str(getattr(row, "status", "played") or "played").lower())
                 for row in same_day
@@ -389,44 +392,42 @@ def _best_matching_row(
                 return dated[-1] if len(dated) == 1 else dated[0]
         return rows[0] if len(rows) == 1 else None
 
-    requested_key = _game_key(requested_game)
+    requested_key = _game_key(requested_game, sport)
     if not requested_key:
         return rows[0] if len(rows) == 1 else None
-    if placed_date and not target_date and not _is_full_matchup(requested_game):
+    full_matchup = "@" in requested_key or _is_full_matchup(requested_game)
+    if placed_date and not target_date and not full_matchup:
         return None
 
     matched = [
         row for row in rows
-        if _game_key(row.game) == requested_key
-        and _matching_team(team, getattr(row, "team", ""))
+        if _game_key(row.game, sport) == requested_key
     ]
 
-    team_key = _game_key(team)
-    if not matched and team_key:
+    team_key = _game_key(team, sport)
+    if not matched and team_key and not full_matchup:
         matched = [
             row
             for row in rows
-            if requested_key in _game_key(row.game) and team_key in _game_key(row.game)
-            and _matching_team(team, getattr(row, "team", ""))
+            if {requested_key, team_key}.issubset(_game_key(row.game, sport).split("@"))
         ]
 
-    if not matched and len(requested_key) <= 4:
+    if not matched and not team_key and not full_matchup and len(requested_key) <= 4:
         matched = [
             row for row in rows
-            if requested_key in _game_key(row.game)
-            and _matching_team(team, getattr(row, "team", ""))
+            if requested_key in _game_key(row.game, sport).split("@")
         ]
 
-    if not matched and allow_unique_date_fallback and not _is_full_matchup(requested_game):
+    if not matched and allow_unique_date_fallback and not full_matchup:
         matched = _unique_team_row_on_target_date(rows, team, target_date)
     if not matched:
         return None
 
     nearby_matched = _rows_near_target_date(matched, target_date)
-    if not nearby_matched and _is_full_matchup(requested_game) and _rows_allow_extended_date_recovery(matched):
+    if not nearby_matched and full_matchup and _rows_allow_extended_date_recovery(matched):
         nearby_matched = _unique_matchup_row_within_days(matched, target_date, max_days=7)
     matched = nearby_matched
-    if not matched and allow_unique_date_fallback and not _is_full_matchup(requested_game):
+    if not matched and allow_unique_date_fallback and not full_matchup:
         matched = _unique_team_row_on_target_date(rows, team, target_date)
     if not matched:
         return None
@@ -446,14 +447,15 @@ def _unique_team_row_on_target_date(
     if not target_date:
         return []
     dated = [row for row in rows if str(row.game_date or "") == target_date]
-    team_key = _game_key(team)
+    sport = getattr(rows[0], "sport", "") if rows else ""
+    team_key = _game_key(team, sport)
     if team_key:
         dated = [
             row for row in dated
-            if team_key in _game_key(row.game)
-            and _matching_team(team, getattr(row, "team", ""))
+            if team_key in _game_key(row.game, sport).split("@")
+            and _matching_team(team, getattr(row, "team", ""), sport)
         ]
-    game_keys = {_game_key(row.game) for row in dated if _game_key(row.game)}
+    game_keys = {_game_key(row.game, sport) for row in dated} - {""}
     return dated if len(game_keys) == 1 else []
 
 
@@ -595,13 +597,13 @@ def _last_name(person_key: str) -> str:
     return person_key[-8:]
 
 
-def _game_key(value: object) -> str:
-    return canonical_matchup_key(value, _TEAM_ALIASES)
+def _game_key(value: object, sport: object = "") -> str:
+    return canonical_matchup_key(value, _TEAM_ALIASES, sport=sport)
 
 
-def _matching_team(requested: object, final: object) -> bool:
-    requested_key = _game_key(requested)
-    final_key = _game_key(final)
+def _matching_team(requested: object, final: object, sport: object = "") -> bool:
+    requested_key = _game_key(requested, sport)
+    final_key = _game_key(final, sport)
     return not requested_key or not final_key or requested_key == final_key
 
 
@@ -616,7 +618,7 @@ def _record_key(row: object) -> tuple[str, str, str, str, str]:
         canonical_stat_label(value("stat")),
         str(value("game_date") or ""),
         player_key,
-        _game_key(value("game")),
+        _game_key(value("game"), value("sport")),
     )
 
 

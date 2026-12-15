@@ -10462,8 +10462,9 @@ def _settlement_offer_schedule_conflict(prop: dict) -> bool:
         return False
     stored_start = _parse_game_time(prop.get("game_time"))
     offer_start = _parse_game_time(snapshot.get("game_start"))
-    stored_game = canonical_matchup_key(prop.get("game"), EntryRepository.TEAM_ALIASES)
-    offer_game = canonical_matchup_key(snapshot.get("game"), EntryRepository.TEAM_ALIASES)
+    sport = prop.get("sport")
+    stored_game = canonical_matchup_key(prop.get("game"), EntryRepository.TEAM_ALIASES, sport=sport)
+    offer_game = canonical_matchup_key(snapshot.get("game"), EntryRepository.TEAM_ALIASES, sport=sport)
     return bool((offer_start and stored_start != offer_start) or (offer_game and stored_game != offer_game))
 
 
