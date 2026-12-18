@@ -1871,10 +1871,19 @@ function renderDailyBriefing(data) {
         <button class="risk-tab risk-balanced" type="button" data-opportunity-risk="balanced" ${opportunityLaneCounts.balanced ? "" : "hidden"}>Balanced <span>${opportunityLaneCounts.balanced}</span></button>
         <button class="risk-tab risk-aggressive" type="button" data-opportunity-risk="aggressive" ${opportunityLaneCounts.aggressive ? "" : "hidden"}>Aggressive <span>${opportunityLaneCounts.aggressive}</span></button>
       </div>
+      <div class="opportunity-confidence-filter">
+        <label for="opportunity-min-confidence">Minimum confidence</label>
+        <select id="opportunity-min-confidence">
+          <option value="">Any confidence</option>
+          ${[55, 60, 65, 70].map((minimum) => `<option value="${minimum}">${minimum}%+</option>`).join("")}
+        </select>
+        <span data-confidence-results role="status" hidden></span>
+      </div>
       ${opportunities.length && !opportunityLaneCounts.conservative && !opportunityLaneCounts.balanced ? `<div class="research-only-board-notice"><strong>Research-only board</strong><span>Every visible prop carries aggressive uncertainty. Prefer paper tracking until stronger evidence appears.</span></div>` : ""}
       <div class="opportunity-list opportunity-board-list">
         ${opportunities.map((prop) => `
-          <div data-ready-lane="${prop._readyLane}" data-risk-lane="${escapeHtml(prop.risk_profile?.key || "aggressive")}" hidden>
+          <div data-ready-lane="${prop._readyLane}" data-risk-lane="${escapeHtml(prop.risk_profile?.key || "aggressive")}"
+               data-confidence="${window.EdgeIQRecommendationCard?.primaryConfidence?.(prop) ?? ""}" data-game-time="${escapeHtml(prop.game_time || "")}" hidden>
             ${window.EdgeIQRecommendationCard?.render(
               prop._readyLane === "review"
                 ? {...prop, actionable: false, recommendation_eligibility: {...prop.recommendation_eligibility, label: "Research only · refresh or verify this offer"}}
@@ -2286,17 +2295,47 @@ function bindDailyBriefingSummaryActions() {
     document.querySelectorAll("[data-select-opportunity]").forEach((checkbox) => { checkbox.checked = false; });
     updateOpportunitySelection();
   };
+  const confidenceSelect = $("opportunity-min-confidence");
+  if (confidenceSelect) confidenceSelect.value = marketState.opportunityMinimumConfidence || "";
   const filterOpportunityBoard = () => {
     const ready = document.querySelector("[data-opportunity-ready].active")?.dataset.opportunityReady || "ready";
     const risk = document.querySelector("[data-opportunity-risk].active")?.dataset.opportunityRisk || "all";
+    const minimum = Number(confidenceSelect?.value || 0);
+    const floors = [...(confidenceSelect?.options || [])].filter((option) => option.value);
+    const counts = new Map(floors.map((option) => [Number(option.value), 0]));
+    const now = new Date();
     let visible = 0;
     document.querySelectorAll("#opportunity-board [data-ready-lane]").forEach((row) => {
-      row.hidden = row.dataset.readyLane !== ready || (risk !== "all" && row.dataset.riskLane !== risk);
+      const inLane = row.dataset.readyLane === ready && (risk === "all" || row.dataset.riskLane === risk);
+      const confidence = inLane && row.dataset.confidence !== ""
+        && window.EdgeIQReadyNow.isUpcomingToday(row.dataset.gameTime, now) ? Number(row.dataset.confidence) : 0;
+      counts.forEach((count, floor) => {
+        if (confidence >= floor) counts.set(floor, count + 1);
+      });
+      row.hidden = !inLane || (minimum > 0 && confidence < minimum);
       if (!row.hidden) visible += 1;
     });
+    for (const option of floors) option.textContent = `${option.value}%+ · ${counts.get(Number(option.value))}`;
+    const status = document.querySelector("#opportunity-board [data-confidence-results]");
+    if (status) {
+      status.hidden = !minimum;
+      const text = `${visible} ${visible === 1 ? "prop" : "props"} at ${minimum}%+ in this view`;
+      if (minimum && status.textContent !== text) status.textContent = text;
+    }
     const empty = document.querySelector("#opportunity-board [data-ready-empty]");
-    if (empty) empty.hidden = visible !== 0;
+    if (empty) {
+      empty.hidden = visible !== 0;
+      empty.querySelector("strong").textContent = minimum ? `No props at ${minimum}%+ in this view.` : "No matching offers in this view.";
+      empty.querySelector("p").textContent = minimum
+        ? "Choose a lower minimum or check another tab."
+        : "Check another tab for other offers. Stale and unverified lines stay in Needs Review.";
+    }
   };
+  confidenceSelect?.addEventListener("change", () => {
+    marketState.opportunityMinimumConfidence = confidenceSelect.value;
+    clearOpportunitySelection();
+    filterOpportunityBoard();
+  });
   const updateOpportunityAvailability = () => {
     const board = document.querySelector("#opportunity-board");
     if (!board?.isConnected) return;

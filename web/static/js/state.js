@@ -46,6 +46,7 @@
     dailyBriefing: null,
     market: {
       opportunitySelections: new Set(),
+      opportunityMinimumConfidence: "",
       compareSelections: new Set(),
       compareTrackRecords: new Map(),
       trendingProps: [],

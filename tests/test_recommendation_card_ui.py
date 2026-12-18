@@ -38,6 +38,17 @@ assert.match(calibrated, /Calibrated probability<\/dt><dd>59%/);
 assert.match(calibrated, /Market 54%/);
 assert.match(calibrated, /EdgeIQ 59%/);
 assert.match(calibrated, /recommendation-probability-track/);
+const {primaryConfidence} = global.EdgeIQRecommendationCard;
+assert.equal(primaryConfidence(base), 62);
+const nearFloor = {...base, calibration_presentation: {
+  status: 'CALIBRATED', calibrated_probability: 59.9, sample_size: 150,
+}};
+assert.equal(primaryConfidence(nearFloor), 59.9);
+assert.match(render(nearFloor), /Calibrated probability<\/dt><dd>59\.9%/);
+assert.equal(primaryConfidence({...base, confidence: null}), null);
+assert.equal(primaryConfidence({...base, confidence: ''}), null);
+assert.equal(primaryConfidence({...base, confidence: 105}), null);
+assert.equal(primaryConfidence({...base, confidence: 55, edgeiq_score: {score: 99}}), 55);
 const partial = render({...base,
   confidence: 59,
   calibration_presentation: {status: 'PARTIAL', label: 'Partial calibration evidence', model_probability: 64, calibrated_probability: 59, sample_size: 75},

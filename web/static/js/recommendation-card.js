@@ -6,6 +6,22 @@
   const quantity = value => value != null && value !== "" && Number.isFinite(Number(value))
     ? Number(value).toFixed(1).replace(/\.0$/, "") : "Unavailable";
 
+  function validProbability(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 && number <= 100 ? number : null;
+  }
+
+  function calibratedProbability(prop) {
+    const calibration = prop.calibration_presentation || {};
+    return calibration.status === "CALIBRATED" && Number(calibration.sample_size) > 0
+      ? validProbability(calibration.calibrated_probability) : null;
+  }
+
+  function primaryConfidence(prop) {
+    return calibratedProbability(prop) ?? validProbability(prop.confidence);
+  }
+
   function render(prop, options = {}) {
     const index = Number(prop._sourceIndex);
     const calibration = prop.calibration_presentation || {};
@@ -18,17 +34,13 @@
       prop.market_supported !== false && Number(prop.trust?.score || 0) >= 50
       && Number(prop.confidence || 0) >= 52
     );
-    const hasCalibration = calibration.status === "CALIBRATED"
-      && Number(calibration.sample_size) > 0
-      && calibration.calibrated_probability != null && calibration.calibrated_probability !== ""
-      && Number.isFinite(Number(calibration.calibrated_probability));
+    const hasCalibration = calibratedProbability(prop) !== null;
     const hasRawModel = calibration.model_probability != null && calibration.model_probability !== ""
       && Number.isFinite(Number(calibration.model_probability));
     const hasProvisional = ["PARTIAL", "DEGRADED"].includes(calibration.status)
       && calibration.calibrated_probability != null && calibration.calibrated_probability !== ""
       && Number.isFinite(Number(calibration.calibrated_probability));
     const modelProbability = hasRawModel ? calibration.model_probability : prop.confidence;
-    const calibrated = hasCalibration ? percent(calibration.calibrated_probability) : "Unavailable";
     const market = receipt.market_probability == null
       ? "No exact-line odds" : `${Number(receipt.market_book_count || 0)} book${Number(receipt.market_book_count || 0) === 1 ? "" : "s"} · ${percent(receipt.market_probability)}`;
     const freshness = expired ? "Expired · refresh" : prop.recommendation_freshness?.status === "fresh"
@@ -40,7 +52,8 @@
       : eligibility.label || (!actionable ? "Research only · cannot add" : "Fresh recommendation");
     const highCalibrated = hasCalibration && Number(calibration.calibrated_probability) >= 90;
     const high = !expired && (highCalibrated || Number(score.score) >= 90);
-    const primaryProbability = hasCalibration ? calibrated : percent(prop.confidence);
+    const confidence = primaryConfidence(prop);
+    const primaryProbability = confidence === null ? "Unavailable" : `${quantity(confidence)}%`;
     const primaryLabel = hasCalibration ? "Calibrated probability"
       : hasProvisional ? "Provisional probability"
         : calibration.status === "INSUFFICIENT_SAMPLE" ? "Capped model probability" : "Model probability";
@@ -83,5 +96,5 @@
       ${window.EdgeIQRecommendationDisclosure?.render(prop) || ""}
     </article>`;
   }
-  window.EdgeIQRecommendationCard = {render};
+  window.EdgeIQRecommendationCard = {render, primaryConfidence};
 })();

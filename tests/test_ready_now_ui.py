@@ -23,7 +23,11 @@ const base = {
   end_to_end_confirmed: true, recommendation_freshness: {status: 'fresh'},
   recommendation_eligibility: {paid_ready: true}, actionable: true,
 };
-const {lane, prepare} = window.EdgeIQReadyNow;
+const {lane, prepare, isUpcomingToday} = window.EdgeIQReadyNow;
+assert.equal(isUpcomingToday('2026-11-15T02:00:00Z', now), true);
+assert.equal(isUpcomingToday('2026-11-15T05:10:00Z', now), false);
+assert.equal(isUpcomingToday('2026-11-14T14:00:00Z', now), false);
+assert.equal(isUpcomingToday('', now), false);
 assert.equal(lane(base, now), 'ready');
 assert.equal(lane({...base, provider_offer_id: ''}, now), 'review');
 assert.equal(lane({...base, game_time: '2026-11-15T23:00:00Z'}, now), 'review');
@@ -63,5 +67,7 @@ def test_ready_now_and_selected_handoff_are_visible_in_frontend():
     assert 'data-opportunity-ready="ready"' in app
     assert 'data-opportunity-ready="paper"' in app
     assert 'data-opportunity-ready="review"' in app
+    assert 'id="opportunity-min-confidence"' in app
+    assert 'data-confidence-results' in app
     assert 'data.handoff_platform || data.platform' in app
     assert 'EdgeIQReadyNow.planTransfer(' in app

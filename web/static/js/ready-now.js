@@ -13,10 +13,14 @@
     return Number.isNaN(timestamp) ? null : (now.getTime() - timestamp) / 60000;
   };
 
-  function lane(prop, now = new Date()) {
-    const start = new Date(prop.game_time || "");
-    const today = !Number.isNaN(start.getTime())
+  function isUpcomingToday(gameTime, now = new Date()) {
+    const start = new Date(gameTime || "");
+    return !Number.isNaN(start.getTime())
       && easternDay(start) === easternDay(now) && start > now;
+  }
+
+  function lane(prop, now = new Date()) {
+    const today = isUpcomingToday(prop.game_time, now);
     const fresh = prop.recommendation_freshness?.status === "fresh"
       && (!prop.edgeiq_score_freshness || prop.edgeiq_score_freshness.status === "fresh");
     const offerAge = ageMinutes(prop.provider_offer_verified_at, now);
@@ -73,5 +77,5 @@
     return {props: [...existing, ...selected], added: selected.length};
   }
 
-  window.EdgeIQReadyNow = {lane, prepare, planTransfer};
+  window.EdgeIQReadyNow = {lane, prepare, planTransfer, isUpcomingToday};
 })();

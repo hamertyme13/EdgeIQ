@@ -1096,6 +1096,22 @@ p { color: var(--muted); margin: 5px 0 0; }
   border-bottom: 1px solid var(--line-bright);
   padding-bottom: 12px;
 }
+.opportunity-confidence-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 0 14px 12px;
+  font-size: 13px;
+}
+.opportunity-confidence-filter select {
+  width: auto;
+  min-width: 140px;
+  max-width: 100%;
+}
+.opportunity-confidence-filter [data-confidence-results] {
+  color: var(--muted);
+}
 .opportunity-risk-tabs .risk-tab,
 .opportunity-ready-tabs .risk-tab {
   min-height: 34px;
