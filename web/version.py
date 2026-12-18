@@ -1,1 +1,1 @@
-STATIC_ASSET_VERSION = "20261217-today-confidence"
+STATIC_ASSET_VERSION = "20261217-today-verification"

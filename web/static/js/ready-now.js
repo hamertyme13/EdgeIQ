@@ -19,8 +19,15 @@
       && easternDay(start) === easternDay(now) && start > now;
   }
 
-  function lane(prop, now = new Date()) {
-    const today = isUpcomingToday(prop.game_time, now);
+  function assessment(prop, now = new Date()) {
+    const review = (reason) => ({lane: "review", reason});
+    const paper = (reason) => ({lane: "paper", reason});
+    if (!isUpcomingToday(prop.game_time, now)) {
+      const start = new Date(prop.game_time || "").getTime();
+      return review(Number.isNaN(start) ? "Game time is unverified."
+        : start <= now.getTime() ? "This game has already started." : "This game is outside today's slate.");
+    }
+    const eligibility = prop.recommendation_eligibility || {};
     const fresh = prop.recommendation_freshness?.status === "fresh"
       && (!prop.edgeiq_score_freshness || prop.edgeiq_score_freshness.status === "fresh");
     const offerAge = ageMinutes(prop.provider_offer_verified_at, now);
@@ -28,19 +35,39 @@
     const featureAge = ageMinutes(prop.feature_as_of, now);
     const validUntil = new Date(prop.decision_receipt?.valid_until || "").getTime();
     const stillValid = Number.isNaN(validUntil) || now.getTime() < validUntil;
-    const verified = prop.end_to_end_confirmed === true && prop.provider_backed === true
-      && prop.market_supported !== false && Boolean(prop.platform)
-      && Boolean(prop.game) && Boolean(prop.provider_offer_id);
-    if (!today || !fresh || !verified || prop.actionable === false || !stillValid
-        || sourceAge === null || sourceAge < 0 || sourceAge > 30
-        || featureAge === null || featureAge < 0 || featureAge > 30) return "review";
-    return prop.recommendation_eligibility?.paid_ready === true
-      && offerAge !== null && offerAge >= 0 && offerAge <= 5 ? "ready" : "paper";
+    if (prop.end_to_end_confirmed !== true || prop.market_supported === false
+        || !prop.platform || !prop.game || !prop.provider_offer_id
+        || prop.actionable === false || eligibility.paper_ready === false) {
+      return review(eligibility.paper_blocks?.[0] || "The exact offer or its final-stat tracking is unverified.");
+    }
+    if (!fresh || !stillValid || sourceAge === null || sourceAge < 0 || sourceAge > 30) {
+      return review("Offer evidence is stale or unverified. Refresh the briefing to check it again.");
+    }
+    if (featureAge === null || featureAge < 0 || featureAge > 30) {
+      return review("The projection is stale or its timestamp is missing. Refresh the briefing.");
+    }
+    if (prop.provider_backed !== true) {
+      return paper("Verified offer with an EdgeIQ projection. Paper tracking only.");
+    }
+    if (eligibility.paid_ready !== true) {
+      return paper(eligibility.paid_blocks?.[0] || "This offer is trackable but has not cleared paid review.");
+    }
+    if (offerAge === null || offerAge < 0 || offerAge > 5) {
+      return paper("A fresh provider check within five minutes is required for paid review.");
+    }
+    return {lane: "ready", reason: "Fresh offer cleared paid review."};
+  }
+
+  function lane(prop, now = new Date()) {
+    return assessment(prop, now).lane;
   }
 
   function prepare(opportunities, now = new Date()) {
     const bestReady = new Map();
-    const ranked = opportunities.map((prop) => ({...prop, _readyLane: lane(prop, now)}));
+    const ranked = opportunities.map((prop) => {
+      const readiness = assessment(prop, now);
+      return {...prop, _readyLane: readiness.lane, _readyReason: readiness.reason};
+    });
     for (const prop of ranked.filter((row) => row._readyLane === "ready")) {
       const key = playerKey(prop.player);
       const previous = bestReady.get(key);
@@ -77,5 +104,5 @@
     return {props: [...existing, ...selected], added: selected.length};
   }
 
-  window.EdgeIQReadyNow = {lane, prepare, planTransfer, isUpcomingToday};
+  window.EdgeIQReadyNow = {assessment, lane, prepare, planTransfer, isUpcomingToday};
 })();

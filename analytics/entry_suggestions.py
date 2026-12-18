@@ -18,6 +18,7 @@ from models.platform import Platform
 from models.player import Player
 from models.prop import Prop
 from models.stat_type import StatType
+from services.offer_snapshot import provider_event_key
 from utils.entity_normalization import canonical_person_key
 from utils.market_validation import is_supported_full_game_stat
 from utils.stat_normalization import stat_type_from_text
@@ -519,7 +520,7 @@ def _prop_from_side(raw: dict, platform: Platform, line: float, trending_count: 
         player_provider=str(raw.get("player_provider") or raw.get("platform") or platform.value),
         provider_player_id=str(raw.get("provider_player_id") or raw.get("player_id") or ""),
         provider_projection_id=str(raw.get("projection_id") or raw.get("provider_projection_id") or ""),
-        provider_event_id=str(raw.get("provider_event_id") or raw.get("event_id") or raw.get("game_id") or ""),
+        provider_event_id=provider_event_key(raw),
         provider_offer_id=str(raw.get("provider_offer_id") or raw.get("projection_id") or raw.get("offer_id") or ""),
         allowed_directions=raw.get("allowed_directions", ["Over", "Under"]),
         decision_receipt=raw.get("decision_receipt") if isinstance(raw.get("decision_receipt"), dict) else None,

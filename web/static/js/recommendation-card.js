@@ -48,8 +48,11 @@
     const offerType = prop.adjusted_line
       ? prop.is_discounted_line ? "Discounted line" : String(prop.line_offer_type || "").toLowerCase() === "demon" ? "Demon · Over only" : "Adjusted payout"
       : "Standard line";
-    const status = expired ? prop.edgeiq_score_freshness?.label || "Expired · refresh required"
-      : eligibility.label || (!actionable ? "Research only · cannot add" : "Fresh recommendation");
+    const status = prop._readyReason || (expired ? prop.edgeiq_score_freshness?.label || "Expired · refresh required"
+      : eligibility.label || (!actionable ? "Research only · cannot add" : "Fresh recommendation"));
+    const statusTone = prop._readyLane
+      ? {ready: "success-text", paper: "warning-text", review: "danger-text"}[prop._readyLane]
+      : eligibility.paid_ready ? "success-text" : expired || !actionable ? "danger-text" : "warning-text";
     const highCalibrated = hasCalibration && Number(calibration.calibrated_probability) >= 90;
     const high = !expired && (highCalibrated || Number(score.score) >= 90);
     const confidence = primaryConfidence(prop);
@@ -84,7 +87,7 @@
       ${comparison}
       <p class="recommendation-card-context">Model ${percent(modelProbability)}${hasProvisional ? ` · Provisional adjustment ${percent(prop.confidence)}` : ""} · Projection ${quantity(receipt.projection ?? prop.projection)} · ${escape(market)}${!hasCalibration && calibration.label ? ` · ${escape(calibration.label)}` : ""}</p>
       ${discounted ? `<p class="recommendation-card-context"><span class="status-pill" title="PrizePicks discounted line; payout may be lower than the standard line">PrizePicks discounted</span> ${escape(discounted.direction)} ${quantity(discounted.line)} · ${discountedProbability}. Alternate only; lower payout may offset the higher hit chance. Not used in EdgeIQ Score.</p>` : ""}
-      <p class="recommendation-card-status ${eligibility.paid_ready ? "success-text" : expired || !actionable ? "danger-text" : "warning-text"}">${escape(status)}</p>
+      <p class="recommendation-card-status ${statusTone}">${escape(status)}</p>
       <div class="opportunity-actions recommendation-card-actions">
         <button class="secondary" type="button" data-add-opportunity="${index}" ${expired || !actionable ? "disabled" : ""}>Add to Entry</button>
         ${discounted ? `<button class="secondary" type="button" data-add-discounted-opportunity="${index}" ${expired || !actionable ? "disabled" : ""} title="Load the discounted PrizePicks offer as a paper entry for fresh analysis">Use discounted</button>` : ""}

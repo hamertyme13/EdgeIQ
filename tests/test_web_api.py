@@ -927,7 +927,7 @@ def test_confirmed_prop_preserves_provider_identity_for_snapshot_linking(monkeyp
         "player": "Player One", "sport": "WNBA", "stat": "Points", "line": 18.5,
         "platform": "PrizePicks", "game": "A @ B", "game_time": "2026-10-20T20:00:00Z",
         "provider_offer_id": "offer-123", "provider_player_id": "player-456",
-        "provider_event_id": "event-789", "allowed_directions": ["Over", "Under"],
+        "provider_game_id": "event-789", "allowed_directions": ["Over", "Under"],
         "line_offer_type": "standard", "standard_line": 18.5, "baseline_line": 18.5,
     }
     analyzed = {**raw, "confidence": 62.0, "projection": 21.0, "direction": "Over"}
@@ -2543,7 +2543,7 @@ def test_analyzed_prop_preserves_exact_provider_offer_identity(monkeypatch):
         "player": "Test Player", "team": "NE", "league": "NFL", "stat": "Receiving Yards",
         "line": 60.5, "projection": 65.0, "platform": "Underdog", "game": "NE@NYG",
         "game_time": "2026-08-07T23:00:00Z", "provider_offer_id": "offer-123",
-        "provider_player_id": "player-123", "provider_event_id": "event-123",
+        "provider_player_id": "player-123", "provider_game_id": "event-123",
         "allowed_directions": ["Over", "Under"],
     }
     analyzed = web_app._analyzed_feed_prop(raw, persist_evidence=False)

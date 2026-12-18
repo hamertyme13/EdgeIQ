@@ -1,4 +1,4 @@
-const CACHE_NAME = "edgeiq-shell-20261217-today-confidence";
+const CACHE_NAME = "edgeiq-shell-20261217-today-verification";
 const SHELL_ASSETS = [
   "/",
   "/static/index.html",

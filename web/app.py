@@ -112,6 +112,7 @@ from services.data_management import backup_database, compact_board_history, exp
 from services.final_stats_archive import archive_final_stats
 from services.game_history_collection import collect_nba_team_history
 from services.game_intelligence import prediction_for_matchup, settle_recent_predictions
+from services.offer_snapshot import provider_event_key
 from services.ollama_client import (
     ollama_chat,
     ollama_model,
@@ -5842,7 +5843,7 @@ def _daily_top_opportunities(command: dict, confirmed: dict) -> list[dict]:
             "player_provider": prop.get("player_provider", ""),
             "provider_player_id": prop.get("provider_player_id", ""),
             "provider_offer_id": prop.get("provider_offer_id") or prop.get("projection_id") or prop.get("offer_id") or "",
-            "provider_event_id": prop.get("provider_event_id") or prop.get("event_id") or prop.get("game_id") or "",
+            "provider_event_id": provider_event_key(prop),
             "allowed_directions": prop.get("allowed_directions", ["Over", "Under"]),
             "decision_receipt": prop.get("decision_receipt"),
             "provider_projection_id": prop.get("provider_projection_id") or prop.get("projection_id") or "",
@@ -7664,7 +7665,7 @@ def _analyzed_feed_prop(raw: dict, *, persist_evidence: bool = True) -> dict:
         "player_provider": raw.get("player_provider") or platform,
         "provider_player_id": raw.get("provider_player_id") or raw.get("player_id") or "",
         "provider_offer_id": raw.get("provider_offer_id") or raw.get("projection_id") or raw.get("offer_id") or "",
-        "provider_event_id": raw.get("provider_event_id") or raw.get("event_id") or raw.get("game_id") or "",
+        "provider_event_id": provider_event_key(raw),
         "decision_receipt": raw.get("decision_receipt") if isinstance(raw.get("decision_receipt"), dict) else None,
         "team": raw.get("team", ""),
         "position": raw.get("position", ""),
@@ -7897,7 +7898,7 @@ def _confirmed_prop_candidate(raw: dict, analyzed: dict) -> dict | None:
         **analyzed,
         "provider_offer_id": raw.get("provider_offer_id") or raw.get("projection_id") or raw.get("offer_id") or "",
         "provider_player_id": raw.get("provider_player_id") or raw.get("player_id") or "",
-        "provider_event_id": raw.get("provider_event_id") or raw.get("event_id") or raw.get("game_id") or "",
+        "provider_event_id": provider_event_key(raw),
         "allowed_directions": raw.get("allowed_directions", ["Over", "Under"]),
         "line_offer_type": raw.get("line_offer_type") or raw.get("offer_type") or "standard",
         "standard_line": raw.get("standard_line"),

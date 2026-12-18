@@ -20,6 +20,11 @@ def parsed_utc(value: object) -> datetime | None:
     return parsed.astimezone(UTC) if parsed.tzinfo else None
 
 
+def provider_event_key(row: dict) -> str:
+    return str(row.get("provider_event_id") or row.get("provider_game_id")
+               or row.get("event_id") or row.get("game_id") or "")
+
+
 def canonical_offer(row: dict) -> dict | None:
     try:
         line_value = row.get("line")
@@ -39,7 +44,7 @@ def canonical_offer(row: dict) -> dict | None:
         "provider": str(row.get("platform") or row.get("provider") or "").strip(),
         "provider_offer_id": str(row.get("provider_offer_id") or row.get("projection_id") or row.get("offer_id") or ""),
         "provider_player_id": str(row.get("provider_player_id") or row.get("player_id") or ""),
-        "provider_event_id": str(row.get("provider_event_id") or row.get("event_id") or row.get("game_id") or ""),
+        "provider_event_id": provider_event_key(row),
         "player_key": canonical_person_key(row.get("player") or row.get("player_name")),
         "sport": str(row.get("sport") or row.get("league") or "").upper(),
         "game": str(row.get("game") or ""),

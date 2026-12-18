@@ -25,6 +25,8 @@ assert.match(html, /Model probability<\/dt><dd>62%/);
 assert.doesNotMatch(html, /Calibrated probability<\/dt><dd>99%/);
 assert.match(html, /EdgeIQ Score · Strong/);
 assert.match(html, /No exact-line odds/);
+const paper = render({...base, _readyLane: 'paper', _readyReason: 'Verified offer with an EdgeIQ projection. Paper tracking only.'});
+assert.match(paper, /recommendation-card-status warning-text">Verified offer with an EdgeIQ projection/);
 assert.match(html, /Why EdgeIQ likes it · Why this can lose/);
 assert.doesNotMatch(html, /recommendation-probability-track/);
 assert.match(html, /data-add-opportunity="3"/);

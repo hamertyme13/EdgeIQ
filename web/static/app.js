@@ -1671,6 +1671,7 @@ function renderDailyBriefing(data) {
     counts[opportunity._readyLane] += 1;
     return counts;
   }, {ready: 0, paper: 0, review: 0});
+  const defaultReadyLane = readinessCounts.ready || !readinessCounts.paper ? "ready" : "paper";
   const opportunityLaneCounts = opportunities.reduce((counts, opportunity) => {
     const lane = opportunity.risk_profile?.key || "aggressive";
     counts[lane] = (counts[lane] || 0) + 1;
@@ -1851,7 +1852,7 @@ function renderDailyBriefing(data) {
       <div class="opportunity-board-header">
         <div>
           <p class="eyebrow">Single Recommendation Source</p>
-          <h3 id="opportunity-board-title">Ready Now</h3>
+          <h3 id="opportunity-board-title">Opportunity Board</h3>
           <p>Fresh, trackable offers for games still ahead today. One best stat per player.</p>
         </div>
         <div class="button-row compact-button-row">
@@ -1861,8 +1862,8 @@ function renderDailyBriefing(data) {
         </div>
       </div>
       <div class="opportunity-ready-tabs" role="tablist" aria-label="Opportunity evidence status">
-        <button class="risk-tab active" type="button" data-opportunity-ready="ready">Ready Now <span>${readinessCounts.ready}</span></button>
-        <button class="risk-tab" type="button" data-opportunity-ready="paper">Paper <span>${readinessCounts.paper}</span></button>
+        <button class="risk-tab${defaultReadyLane === "ready" ? " active" : ""}" type="button" data-opportunity-ready="ready">Ready Now <span>${readinessCounts.ready}</span></button>
+        <button class="risk-tab${defaultReadyLane === "paper" ? " active" : ""}" type="button" data-opportunity-ready="paper">Paper <span>${readinessCounts.paper}</span></button>
         <button class="risk-tab" type="button" data-opportunity-ready="review">Needs Review <span>${readinessCounts.review}</span></button>
       </div>
       <div class="opportunity-risk-tabs" role="tablist" aria-label="Opportunity risk level">
@@ -1879,14 +1880,14 @@ function renderDailyBriefing(data) {
         </select>
         <span data-confidence-results role="status" hidden></span>
       </div>
-      ${opportunities.length && !opportunityLaneCounts.conservative && !opportunityLaneCounts.balanced ? `<div class="research-only-board-notice"><strong>Research-only board</strong><span>Every visible prop carries aggressive uncertainty. Prefer paper tracking until stronger evidence appears.</span></div>` : ""}
+      <div class="research-only-board-notice"><strong data-eligible-count>${readinessCounts.ready} ready to add · ${readinessCounts.paper} paper only</strong><span data-review-count>${readinessCounts.review} research only.</span><span>Provider offer counts above include lines that may not pass freshness or tracking checks.</span></div>
       <div class="opportunity-list opportunity-board-list">
         ${opportunities.map((prop) => `
           <div data-ready-lane="${prop._readyLane}" data-risk-lane="${escapeHtml(prop.risk_profile?.key || "aggressive")}"
                data-confidence="${window.EdgeIQRecommendationCard?.primaryConfidence?.(prop) ?? ""}" data-game-time="${escapeHtml(prop.game_time || "")}" hidden>
             ${window.EdgeIQRecommendationCard?.render(
               prop._readyLane === "review"
-                ? {...prop, actionable: false, recommendation_eligibility: {...prop.recommendation_eligibility, label: "Research only · refresh or verify this offer"}}
+                ? {...prop, actionable: false}
                 : prop,
               {platform: data.platform, sport: data.sport}
             ) || `<p role="alert">Recommendation cards could not display. Reload Today to try again.</p>`}
@@ -2344,18 +2345,16 @@ function bindDailyBriefingSummaryActions() {
       const index = Number(row.querySelector("[data-select-opportunity]")?.dataset.selectOpportunity);
       const prop = state.dailyBriefing?.top_opportunities?.[index];
       if (!prop) return;
-      const nextLane = window.EdgeIQReadyNow.lane(prop);
+      const {lane: nextLane, reason} = window.EdgeIQReadyNow.assessment(prop);
       counts[nextLane] += 1;
-      if (nextLane === row.dataset.readyLane) return;
-      row.dataset.readyLane = nextLane;
       const card = row.querySelector(".recommendation-card");
       const status = card?.querySelector(".recommendation-card-status");
       if (status) {
-        status.textContent = nextLane === "paper"
-          ? "Provider check is over five minutes old. Refresh before paid use."
-          : "This offer cannot be added from Today until it passes a fresh check. Look for alternatives in Research > Trending Props.";
-        status.className = `recommendation-card-status ${nextLane === "paper" ? "warning-text" : "danger-text"}`;
+        if (status.textContent !== reason) status.textContent = reason;
+        status.className = `recommendation-card-status ${{ready: "success-text", paper: "warning-text", review: "danger-text"}[nextLane]}`;
       }
+      if (nextLane === row.dataset.readyLane) return;
+      row.dataset.readyLane = nextLane;
       card?.classList.toggle("opportunity-expired", nextLane === "review");
       card?.classList.toggle("high-confidence-card", nextLane !== "review" && Number(prop.edgeiq_score?.score || 0) >= 90);
       const banner = card?.querySelector(".high-confidence-banner");
@@ -2372,6 +2371,8 @@ function bindDailyBriefingSummaryActions() {
       const count = tab.querySelector("span");
       if (count) count.textContent = String(counts[tab.dataset.opportunityReady]);
     });
+    board.querySelector("[data-eligible-count]").textContent = `${counts.ready} ready to add · ${counts.paper} paper only`;
+    board.querySelector("[data-review-count]").textContent = `${counts.review} research only.`;
     filterOpportunityBoard();
   };
   document.querySelectorAll("[data-opportunity-ready]").forEach((button) => {

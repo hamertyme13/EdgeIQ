@@ -23,7 +23,7 @@ const base = {
   end_to_end_confirmed: true, recommendation_freshness: {status: 'fresh'},
   recommendation_eligibility: {paid_ready: true}, actionable: true,
 };
-const {lane, prepare, isUpcomingToday} = window.EdgeIQReadyNow;
+const {assessment, lane, prepare, isUpcomingToday} = window.EdgeIQReadyNow;
 assert.equal(isUpcomingToday('2026-11-15T02:00:00Z', now), true);
 assert.equal(isUpcomingToday('2026-11-15T05:10:00Z', now), false);
 assert.equal(isUpcomingToday('2026-11-14T14:00:00Z', now), false);
@@ -33,6 +33,14 @@ assert.equal(lane({...base, provider_offer_id: ''}, now), 'review');
 assert.equal(lane({...base, game_time: '2026-11-15T23:00:00Z'}, now), 'review');
 assert.equal(lane({...base, game_time: '2026-11-14T14:00:00Z'}, now), 'review');
 assert.equal(lane({...base, recommendation_eligibility: {paid_ready: false}}, now), 'paper');
+const auto = {...base, provider_backed: false, recommendation_eligibility: {paper_ready: true, paid_ready: false}};
+assert.equal(lane(auto, now), 'paper');
+assert.match(assessment(auto, now).reason, /Verified offer.*EdgeIQ projection/);
+assert.equal(lane({...auto, recommendation_eligibility: {paid_ready: true}}, now), 'paper');
+assert.equal(lane({...auto, end_to_end_confirmed: false}, now), 'review');
+assert.equal(lane({...auto, recommendation_eligibility: {paper_ready: false}}, now), 'review');
+assert.equal(lane({...auto, feature_as_of: '2026-11-14T14:29:00Z'}, now), 'review');
+assert.match(assessment({...base, game_time: '2026-11-14T14:00:00Z'}, now).reason, /already started/);
 assert.equal(lane({...base, provider_offer_verified_at: '2026-11-14T14:54:00Z'}, now), 'paper');
 assert.equal(lane({...base, provider_offer_verified_at: '2026-11-14T14:29:00Z'}, now), 'review');
 assert.equal(lane({...base, provider_offer_verified_at: ''}, now), 'review');
@@ -69,5 +77,6 @@ def test_ready_now_and_selected_handoff_are_visible_in_frontend():
     assert 'data-opportunity-ready="review"' in app
     assert 'id="opportunity-min-confidence"' in app
     assert 'data-confidence-results' in app
+    assert 'defaultReadyLane === "paper"' in app
     assert 'data.handoff_platform || data.platform' in app
     assert 'EdgeIQReadyNow.planTransfer(' in app
