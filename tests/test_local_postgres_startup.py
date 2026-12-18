@@ -37,8 +37,12 @@ def test_local_postgres_starts_when_needed(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "POSTGRES_DATA", tmp_path)
     calls = []
 
-    def run(command, **_kwargs):
+    monkeypatch.setenv("LC_ALL", "invalid-locale")
+
+    def run(command, **kwargs):
         calls.append(command)
+        if command[-1] == "start":
+            assert kwargs["env"]["LC_ALL"] == "C"
         return SimpleNamespace(returncode=0 if len(calls) > 1 else 1)
 
     monkeypatch.setattr(module.subprocess, "run", run)
