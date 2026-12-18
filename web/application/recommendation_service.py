@@ -9,6 +9,7 @@ from utils.entity_normalization import canonical_matchup_key, canonical_person_k
 from utils.market_validation import is_supported_full_game_stat
 from utils.platforms import canonical_platform, maximum_entry_legs
 from utils.sports import ESPORT_SPORTS as _ESPORT_SPORTS
+from utils.stat_normalization import canonical_stat_label, stat_key
 from utils.ttl_cache import TTLMap
 
 
@@ -47,11 +48,28 @@ def generator_games_payload(
     *,
     fetch_props: Callable[[str, str | None], list[dict]],
     props_by_platform: Callable[[str, list[dict]], list[tuple]],
+    line_mode: str = "",
+    direction: str = "Both",
+    stat: str = "",
 ) -> dict:
     """List only today's identifiable matchups with usable provider offers."""
     sport_filter = _sport_filter(sport)
     candidates = fetch_props(platform, sport_filter)
+    if line_mode:
+        modes = {"standard": {"standard"}, "goblin": {"goblin"}, "demon": {"demon"}, "mixed": {"goblin", "demon"}}
+        allowed = modes.get(line_mode, set())
+        candidates = [prop for prop in candidates if str(
+            prop.get("line_offer_type") or prop.get("odds_type") or "standard"
+        ).strip().lower() in allowed and (line_mode != "standard" or not any(
+            prop.get(flag) for flag in ("adjusted_line", "adjusted_odds", "is_discounted_line", "is_premium_line")
+        ))]
+    if direction in {"Over", "Under"}:
+        candidates = [prop for prop in candidates
+                      if direction in (prop.get("allowed_directions") or ("Over", "Under"))
+                      and (direction != "Under" or str(prop.get("line_offer_type") or prop.get("odds_type") or "").lower() != "demon")]
     grouped = props_by_platform(platform, candidates)
+    selected_stat = stat_key(stat)
+    available_stats: set[str] = set()
     pool_source = (
         "briefing_preview" if any(row.get("_generator_pool_source") == "briefing_preview" for row in candidates)
         else "saved_provider_board" if any(row.get("_generator_pool_source") == "saved_provider_board" for row in candidates)
@@ -67,6 +85,13 @@ def generator_games_payload(
             key = _generator_game_key(prop)
             if not key:
                 continue
+            label = canonical_stat_label(prop.get("stat"))
+            player = canonical_person_key(prop.get("player"))
+            supported = bool(player and prop.get("line") is not None and is_supported_full_game_stat(label))
+            if supported:
+                available_stats.add(label)
+            if selected_stat and stat_key(label) != selected_stat:
+                continue
             game = games.setdefault(key, {
                 "key": key,
                 "game": str(prop.get("game") or ""),
@@ -76,10 +101,9 @@ def generator_games_payload(
                 "supported_offer_count": 0,
             })
             game["prop_count"] += 1
-            player = canonical_person_key(prop.get("player"))
             if player:
                 players_by_game.setdefault(key, set()).add(player)
-                if prop.get("line") is not None and is_supported_full_game_stat(prop.get("stat")):
+                if supported:
                     identity = f"{game['sport']}|{player}"
                     supported_players.add(identity)
                     supported_by_game.setdefault(key, set()).add(identity)
@@ -90,11 +114,14 @@ def generator_games_payload(
         game["supported_player_keys"] = sorted(supported_by_game.get(key, set()))
         game["supported_player_count"] = len(game["supported_player_keys"])
     return {"games": sorted(games.values(), key=lambda row: (row["game_time"], row["game"])),
+            "available_stats": sorted(available_stats),
             "platform": platform, "sport": sport_filter or "All Sports", "pool_source": pool_source,
             "coverage": {"supported_offers": supported_offers, "unique_players": len(supported_players)},
             "board_saved_at": max((str(row.get("provider_board_saved_at") or "") for row in candidates), default=""),
             "unsupported_listed_offer_count": sum(game["prop_count"] for game in games.values()) - supported_offers,
-            "unlisted_offer_count": len(candidates) - sum(game["prop_count"] for game in games.values())}
+            "unlisted_offer_count": sum(
+                not selected_stat or stat_key(row.get("stat")) == selected_stat for row in candidates
+            ) - sum(game["prop_count"] for game in games.values())}
 
 
 def builder_offers_payload(
@@ -410,6 +437,8 @@ def entry_suggestions_payload(
     game_key: str = "",
     prefer_broad_pool: bool = False,
     line_mode: str = "standard",
+    min_leg_confidence: float = 0,
+    stat: str = "",
 ) -> dict:
     started = time.perf_counter()
     sport_filter = _sport_filter(sport)
@@ -423,12 +452,18 @@ def entry_suggestions_payload(
         )
     if direction_filter not in {"Both", "Over", "Under"}:
         raise RecommendationRequestError("Choose Both, Over, or Under for the direction filter.")
+    if not 0 <= min_leg_confidence <= 100:
+        raise RecommendationRequestError("Minimum leg confidence must be between 0 and 100.")
     if line_mode not in {"standard", "goblin", "demon", "mixed"} or (line_mode != "standard" and entry_platform != "PrizePicks"):
         raise RecommendationRequestError("Choose a valid PrizePicks line type.")
     if line_mode in {"demon", "mixed"} and direction_filter == "Under":
         raise RecommendationRequestError("Demon lines are Over only. Choose Overs or Both.")
 
-    def filter_lines(rows: list[dict]) -> list[dict]:
+    selected_stat = stat_key(stat)
+
+    def filter_offers(rows: list[dict]) -> list[dict]:
+        if selected_stat:
+            rows = [row for row in rows if stat_key(row.get("stat")) == selected_stat]
         if entry_platform != "PrizePicks":
             return rows
         allowed = {"goblin", "demon"} if line_mode == "mixed" else {line_mode}
@@ -487,12 +522,12 @@ def entry_suggestions_payload(
         )
     if selected_game_keys:
         raw_props = [prop for prop in raw_props if _generator_game_key(prop) in selected_game_keys]
-    raw_props = filter_lines(raw_props)
+    raw_props = filter_offers(raw_props)
     source = "daily_briefing_snapshot"
     live_props: list[dict] | None = None
     coverage_target = leg_count * 5 if prefer_broad_pool else leg_count
     if line_mode != "standard" or selected_game_keys or _distinct_player_count(raw_props) < coverage_target:
-        live_props = filter_lines(fetch_props(entry_platform, sport_filter))
+        live_props = filter_offers(fetch_props(entry_platform, sport_filter))
         if selected_game_keys:
             live_props = [prop for prop in live_props if _generator_game_key(prop) in selected_game_keys]
         if prefer_broad_pool and not selected_game_keys:
@@ -505,7 +540,7 @@ def entry_suggestions_payload(
             raw_props = live_props
             source = "live_provider_board"
     cache_key = (
-        entry_platform, sport_filter or "ALL", int(leg_count), direction_filter, line_mode, tuple(sorted(selected_game_keys)),
+        entry_platform, sport_filter or "ALL", int(leg_count), direction_filter, line_mode, min_leg_confidence, selected_stat, tuple(sorted(selected_game_keys)),
         tuple(sorted(avoid_prop_keys or set())), id(suggest),
         tuple(
             (str(prop.get("platform") or ""), str(prop.get("player") or ""), str(prop.get("stat") or ""),
@@ -525,11 +560,18 @@ def entry_suggestions_payload(
         return payload
     platform_pairs = props_by_platform(entry_platform, raw_props)
     if not platform_pairs and source == "daily_briefing_snapshot":
-        raw_props = live_props if live_props is not None else filter_lines(fetch_props(entry_platform, sport_filter))
+        raw_props = live_props if live_props is not None else filter_offers(fetch_props(entry_platform, sport_filter))
         if selected_game_keys:
             raw_props = [prop for prop in raw_props if _generator_game_key(prop) in selected_game_keys]
         platform_pairs = props_by_platform(entry_platform, raw_props)
         source = "live_provider_fallback"
+    if not platform_pairs and selected_stat:
+        return {
+            "suggestions": [], "mode": "stat_unavailable", "available_players": 0,
+            "qualifying_players": 0 if min_leg_confidence else None,
+            "reviewed_qualifying_players": 0 if min_leg_confidence else None,
+            "message": f"No same-day offers for {canonical_stat_label(stat)} match these filters. Try another stat or choose All stats.",
+        }
     if sport_filter in {"NFL", "NCAAF"} and not platform_pairs:
         future = []
         for prop in raw_props:
@@ -594,12 +636,13 @@ def entry_suggestions_payload(
                 "source": source,
             },
         }
+    qualifying_players: set[str] = set()
     suggestions = _generate_entry_suggestions(
-        platform_pairs, sport, leg_count, suggest, avoid_prop_keys or set(), direction_filter, line_mode,
+        platform_pairs, sport, leg_count, suggest, avoid_prop_keys or set(), direction_filter, line_mode, min_leg_confidence, qualifying_players,
     )
     if not suggestions and source == "daily_briefing_snapshot":
         if live_props is None:
-            live_props = filter_lines(fetch_props(entry_platform, sport_filter))
+            live_props = filter_offers(fetch_props(entry_platform, sport_filter))
             if selected_game_keys:
                 live_props = [prop for prop in live_props if _generator_game_key(prop) in selected_game_keys]
         live_pairs = props_by_platform(entry_platform, live_props)
@@ -607,11 +650,18 @@ def entry_suggestions_payload(
             raw_props = live_props
             platform_pairs = live_pairs
             source = "live_provider_fallback"
+            qualifying_players.clear()
             suggestions = _generate_entry_suggestions(
-                platform_pairs, sport, leg_count, suggest, avoid_prop_keys or set(), direction_filter,
+                platform_pairs, sport, leg_count, suggest, avoid_prop_keys or set(), direction_filter, line_mode, min_leg_confidence, qualifying_players,
             )
     restored_board = any(prop.get("_generator_pool_source") == "saved_provider_board" for prop in raw_props)
     serialized = [serialize_suggestion(suggestion) for suggestion in suggestions]
+    if min_leg_confidence:
+        serialized = [
+            card for card in serialized
+            if len(legs := card.get("entry", {}).get("props", [])) == leg_count
+            and all(float(prop.get("confidence") or 0) >= min_leg_confidence for prop in legs)
+        ]
     if restored_board:
         for suggestion in serialized:
             suggestion["release_status"] = {
@@ -635,10 +685,16 @@ def entry_suggestions_payload(
         "platform": entry_platform,
         "leg_count": leg_count,
         "direction_filter": direction_filter,
+        "stat_filter": canonical_stat_label(stat) if selected_stat else "",
         "game_key": game_key,
         "game_keys": sorted(selected_game_keys),
         "maximum_legs": maximum_legs,
         "available_players": available_players,
+        "qualifying_players": len(qualifying_players) if min_leg_confidence else None,
+        "reviewed_qualifying_players": _distinct_player_count([
+            prop for card in serialized if card.get("review_status") == "complete"
+            for prop in card.get("entry", {}).get("props", [])
+        ]) if min_leg_confidence else None,
         "restored_provider_board": restored_board,
         "diversification": {
             "enabled": True,
@@ -658,6 +714,8 @@ def entry_suggestions_payload(
             "source": source,
         },
         "message": (
+            f"No complete card met the {min_leg_confidence:g}% minimum on every leg. Try fewer legs or more games."
+            if not serialized and min_leg_confidence else
             "Not enough eligible offers for that line mix and card size. Try fewer legs or more games."
             if not serialized and line_mode != "standard" else
             f"Only {available_players} distinct players have same-day {entry_platform} props for this filter; a {leg_count}-leg card needs {leg_count}. Try fewer legs, more games, or another sport."
@@ -682,6 +740,8 @@ def _generate_entry_suggestions(
     avoid_prop_keys: set[str],
     direction_filter: str = "Both",
     line_mode: str = "standard",
+    min_leg_confidence: float = 0,
+    qualifying_players: set[str] | None = None,
 ) -> list:
     suggestions = []
     for platform_model, props in platform_pairs:
@@ -708,6 +768,9 @@ def _generate_entry_suggestions(
         options: dict = {"direction_filter": direction_filter} if direction_filter != "Both" else {}
         if line_mode != "standard":
             options["line_mode"] = line_mode
+        if min_leg_confidence:
+            options["min_leg_confidence"] = min_leg_confidence
+            options["qualifying_players"] = qualifying_players
         if sport != "All Sports":
             options["candidate_pool_limit"] = min(40, max(15, 5 * leg_count, 32 if direction_filter != "Both" else 0))
         suggestions.extend(

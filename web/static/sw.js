@@ -1,4 +1,4 @@
-const CACHE_NAME = "edgeiq-shell-20261130-stake-balance";
+const CACHE_NAME = "edgeiq-shell-20261217-generator-confidence-review";
 const SHELL_ASSETS = [
   "/",
   "/static/index.html",

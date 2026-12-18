@@ -66,6 +66,77 @@ def test_generator_games_lists_only_same_day_identifiable_provider_matchups() ->
     }
 
 
+def test_stat_filter_keeps_game_counts_and_suggestions_on_the_same_market() -> None:
+    base = {"platform": "PrizePicks", "league": "NBA", "game": "LAL @ DEN",
+            "game_time": "2026-12-17T23:00:00Z", "line": 20.5}
+    props = [
+        {**base, "player": "A", "stat": "PRA"},
+        {**base, "player": "B", "stat": "Points + Rebounds + Assists"},
+        {**base, "player": "C", "stat": "Points", "game": "ATL @ BOS"},
+    ]
+
+    def fetch(*_args):
+        return props
+
+    def group(_platform, rows):
+        return [("PrizePicks", rows)] if rows else []
+
+    games = generator_games_payload("NBA", "PrizePicks", fetch_props=fetch, props_by_platform=group, stat="PRA")
+    assert [game["key"] for game in games["games"]] == ["NBA|DEN@LAL"]
+    assert games["coverage"] == {"supported_offers": 2, "unique_players": 2}
+    assert games["available_stats"] == ["Points", "Points + Rebounds + Assists"]
+    assert games["unlisted_offer_count"] == 0
+
+    def suggest(rows, *_args, **_kwargs):
+        return [{"entry": {"props": rows}}]
+
+    kwargs = dict(canonical_platform=lambda value: value, entry_platforms={"PrizePicks"},
+                  cached_briefing=lambda *_args: {}, fetch_props=fetch, props_by_platform=group,
+                  mixed_risk=lambda *_args: [], suggest=suggest, serialize_suggestion=lambda value: value)
+    result = entry_suggestions_payload("NBA", "PrizePicks", 2, stat="PRA", **kwargs)
+    assert result["stat_filter"] == "Points + Rebounds + Assists"
+    assert [row["player"] for row in result["suggestions"][0]["entry"]["props"]] == ["A", "B"]
+    missing = entry_suggestions_payload("NBA", "PrizePicks", 2, stat="Assists", **kwargs)
+    assert missing["suggestions"] == [] and missing["mode"] == "stat_unavailable"
+
+
+def test_generator_counts_unique_players_on_cards_that_clear_completed_review() -> None:
+    props = [
+        {"platform": "PrizePicks", "league": "NBA", "game": "ATL @ DEN",
+         "game_time": "2026-12-17T23:00:00Z", "line": 5.5, "stat": "Rebounds", "player": player}
+        for player in ("A", "B", "C", "D")
+    ]
+
+    def suggest(rows, *_args, **kwargs):
+        kwargs["qualifying_players"].update(row["player"] for row in rows)
+        a, b, c, d = [{**row, "confidence": 50} for row in rows]
+        return [
+            {"review_status": "complete", "entry": {"props": [a, b]}},
+            {"review_status": "complete", "entry": {"props": [b, a]}},
+            {"review_status": "complete", "entry": {"props": [a, {**c, "confidence": 49}]}},
+            {"review_status": "unavailable", "entry": {"props": [a, d]}},
+        ]
+
+    def generate(minimum):
+        return entry_suggestions_payload(
+            "NBA", "PrizePicks", 2, stat="Rebounds", game_key="NBA|ATL@DEN",
+            min_leg_confidence=minimum, canonical_platform=lambda value: value,
+            entry_platforms={"PrizePicks"}, cached_briefing=lambda *_: {},
+            fetch_props=lambda *_: props, props_by_platform=lambda _, rows: [("PrizePicks", rows)],
+            mixed_risk=lambda *_: [], suggest=suggest, serialize_suggestion=lambda value: value,
+        )
+
+    at_fifty = generate(50)
+    assert at_fifty["qualifying_players"] == 4
+    assert at_fifty["reviewed_qualifying_players"] == 2
+    assert all(prop["confidence"] >= 50 for card in at_fifty["suggestions"] for prop in card["entry"]["props"])
+
+    at_fifty_five = generate(55)
+    assert at_fifty_five["qualifying_players"] == 4
+    assert at_fifty_five["reviewed_qualifying_players"] == 0
+    assert at_fifty_five["suggestions"] == []
+
+
 def test_generator_game_and_direction_filter_reach_only_selected_candidates() -> None:
     props = [
         {"platform": "PrizePicks", "league": "WNBA", "game": game,

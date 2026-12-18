@@ -626,14 +626,7 @@ function setupEntryBuilderSteps() {
   activate("settings");
 }
 
-function updateEntryStatSuggestions() {
-  const sport = $("prop-sport")?.value;
-  const options = $("stat-options");
-  if (!options) return;
-  if (!options.dataset.allStats) {
-    options.dataset.allStats = JSON.stringify([...options.querySelectorAll("option")].map((option) => option.value));
-  }
-  const allStats = JSON.parse(options.dataset.allStats);
+function statOptionsForSport(sport, fallback) {
   const bySport = {
     NBA: ["Points", "Rebounds", "Assists", "Points + Rebounds + Assists", "3-Pointers Made", "Steals", "Blocks", "Fantasy Score"],
     WNBA: ["Points", "Rebounds", "Assists", "Points + Rebounds + Assists", "3-Pointers Made", "Steals", "Blocks", "Fantasy Score"],
@@ -643,7 +636,17 @@ function updateEntryStatSuggestions() {
     NHL: ["Goals", "Assists", "Shots on Goal", "Blocked Shots", "Goalie Saves", "Fantasy Score"],
     TENNIS: ["Aces", "Double Faults", "Games Won", "Break Points Won"],
   };
-  const suggestions = bySport[sport] || (sport === "NCAAM" || sport === "NCAAW" ? bySport.NBA : allStats);
+  return bySport[sport] || (sport === "NCAAM" || sport === "NCAAW" ? bySport.NBA : fallback);
+}
+
+function updateEntryStatSuggestions() {
+  const sport = $("prop-sport")?.value;
+  const options = $("stat-options");
+  if (!options) return;
+  if (!options.dataset.allStats) {
+    options.dataset.allStats = JSON.stringify([...options.querySelectorAll("option")].map((option) => option.value));
+  }
+  const suggestions = statOptionsForSport(sport, JSON.parse(options.dataset.allStats));
   options.innerHTML = suggestions.map((stat) => `<option value="${escapeHtml(stat)}"></option>`).join("");
   if (!$("prop-stat").value.trim() || $("prop-stat").value === "Points" && !suggestions.includes("Points")) {
     $("prop-stat").value = suggestions[0];
@@ -724,8 +727,31 @@ function setupProviderGeneratorFilters() {
     if (!sportSelect || !timeSelect || !gameList || !gameSummary) return;
     const picker = $(`${key}-generator-game-picker`);
     button.parentElement.classList.add("generator-filter-toolbar");
+    const statSelect = document.createElement("select");
+    statSelect.id = key + "-generator-stat";
+    const updateStats = (available = []) => {
+      const previous = statSelect.value;
+      const common = statOptionsForSport(sportSelect.value, [
+        "Points", "Rebounds", "Assists", "Points + Rebounds + Assists", "Passing Yards",
+        "Rushing Yards", "Receiving Yards", "Hits", "Strikeouts", "Shots on Goal", "Fantasy Score",
+      ]);
+      const stats = [...new Set([...common, ...available, ...(previous ? [previous] : [])])];
+      statSelect.replaceChildren(new Option("All stats", ""), ...stats.map((stat) => new Option(stat, stat)));
+      statSelect.value = previous;
+    };
+    button.before(statSelect);
+    updateStats();
+    const confidence = document.createElement("select");
+    confidence.id = `${key}-generator-min-confidence`;
+    confidence.innerHTML = '<option value="0">Any</option><option value="50">50%+</option><option value="55">55%+</option><option value="60">60%+</option><option value="65">65%+</option>';
+    button.before(confidence);
+    confidence.addEventListener("change", () => {
+      const results = $(`${key}-suggestions-list`);
+      if (results) results.textContent = "";
+    });
     [[sportSelect, "Sport"], [$(`${key}-generator-legs`), "Card size"],
-      [$(`${key}-generator-direction`), "Direction"], [$(`${key}-generator-line-mode`), "Line type"]].forEach(([control, caption]) => {
+      [$(`${key}-generator-direction`), "Direction"], [$(`${key}-generator-line-mode`), "Line type"],
+      [statSelect, "Stat"], [confidence, "Minimum confidence per leg"]].forEach(([control, caption]) => {
       if (!control) return;
       const field = document.createElement("label");
       field.className = "generator-filter-field";
@@ -796,6 +822,8 @@ function setupProviderGeneratorFilters() {
       }));
     };
     sportSelect.addEventListener("change", () => {
+      statSelect.value = "";
+      updateStats();
       games = [];
       loaded = false;
       poolSource = "";
@@ -807,6 +835,14 @@ function setupProviderGeneratorFilters() {
       updateSummary();
       void loadGames(false);
     });
+    for (const suffix of ["direction", "line-mode", "stat"]) {
+      $(`${key}-generator-${suffix}`)?.addEventListener("change", () => {
+        const results = $(`${key}-suggestions-list`);
+        if (suffix === "stat" && results) results.textContent = "";
+        coverage.textContent = "Checking offers for this filter...";
+        void loadGames(false);
+      });
+    }
     timeSelect.addEventListener("change", () => {
       selected.clear();
       if (timeSelect.value) {
@@ -830,11 +866,16 @@ function setupProviderGeneratorFilters() {
     const loadGames = async (openPicker = true) => {
       const request = ++gamesRequest;
       const sport = sportSelect.value;
+      const stat = statSelect.value;
       button.disabled = true;
       button.textContent = "Loading...";
       try {
-        const data = await api(`/api/entries/generator-games?platform=${encodeURIComponent(platforms[key])}&sport=${encodeURIComponent(sport)}`, { timeoutMs: 30000 });
+        const lineMode = $(`${key}-generator-line-mode`)?.value || "";
+        const direction = $(`${key}-generator-direction`)?.value || "Both";
+        const query = new URLSearchParams({ platform: platforms[key], sport, line_mode: lineMode, direction, stat });
+        const data = await api(`/api/entries/generator-games?${query}`, { timeoutMs: 30000 });
         if (request !== gamesRequest || sportSelect.value !== sport) return;
+        updateStats(data.available_stats);
         poolSource = data.pool_source;
         const sourceLabel = {
           briefing_preview: "Briefing preview only. Player counts can be low because this list contains only shortlisted props.",
@@ -846,13 +887,11 @@ function setupProviderGeneratorFilters() {
         const unsupported = Number(data.unsupported_listed_offer_count) || 0;
         const counts = data.coverage || {};
         coverage.textContent = `${Number(counts.supported_offers || 0)} supported offers · ${Number(counts.unique_players || 0)} players${data.board_saved_at ? ` · Saved ${formatDateTime(data.board_saved_at)}` : ""}${data.pool_source === "briefing_preview" ? " · Briefing preview only" : ""}`;
-        source.textContent = sourceLabel + (excluded > 0
+        source.textContent = sourceLabel + (["demon", "mixed"].includes(lineMode) ? " Posted Demon offers still need to pass projection and evidence checks." : "") + (excluded > 0
           ? ` Offers left out of this list: ${excluded} (date, matchup, or line selection rules).` : "") +
           (unsupported ? ` Listed offers not counted: ${unsupported} (missing player or line, or unsupported stat).` : "");
         games = (data.games || []).map((game) => ({ ...game, kickoff: kickoff(game.game_time) }));
         loaded = true;
-        const available = new Set(games.map((game) => game.key));
-        [...selected].forEach((gameKey) => { if (!available.has(gameKey)) selected.delete(gameKey); });
         const times = [...new Set(games.map((game) => game.kickoff))];
         const previousTime = timeSelect.value;
         timeSelect.innerHTML = '<option value="">All kickoff times</option>' + times.map((time) =>
@@ -862,15 +901,15 @@ function setupProviderGeneratorFilters() {
         updateSummary();
         renderGames();
         if (picker && openPicker) picker.open = true;
-        if (!games.length && openPicker) $(`${key}-suggestions-list`).innerHTML =
-          '<div class="suggestion">No same-day games are in the current provider snapshot. Refresh Providers, then load games again.</div>';
+        if (!games.length && openPicker) $(`${key}-suggestions-list`).textContent = stat
+          ? "No games match this stat and the current filters."
+          : "No same-day games are in the current provider snapshot. Refresh Providers, then load games again.";
       } catch (error) {
         if (request !== gamesRequest || sportSelect.value !== sport) return;
         source.textContent = "";
         coverage.textContent = "Offer coverage unavailable. Try Load Games again.";
         games = [];
         loaded = false;
-        selected.clear();
         updateSummary();
         gameList.innerHTML = `<p class="subtle">Could not load today’s games: ${escapeHtml(humanizeErrorText(error.message))}</p>`;
         if (picker && openPicker) picker.open = true;
@@ -5631,19 +5670,25 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
   const controlPrefix = sportId.replace(/-sport$/, "");
   const direction = $(`${controlPrefix}-direction`)?.value || "Both";
   const lineMode = $(`${controlPrefix}-line-mode`)?.value || "standard";
+  const stat = $(`${controlPrefix}-stat`)?.value || "";
+  const minConfidence = $(`${controlPrefix}-min-confidence`)?.value || "0";
   const gameKey = $(`${controlPrefix}-games`)?.dataset.selectedGames || "";
-  const historyKey = `${platform}|${sport}|${legCount}|${direction}|${lineMode}|${gameKey}`;
+  const historyKey = `${platform}|${sport}|${legCount}|${direction}|${lineMode}|${minConfidence}|${stat}|${gameKey}`;
+  const filtersAreCurrent = () => ($(`${controlPrefix}-stat`)?.value || "") === stat &&
+    ($(`${controlPrefix}-min-confidence`)?.value || "0") === minConfidence;
   const recentPropKeys = marketState.generatorRecentProps[historyKey] || [];
   list.innerHTML = `<div class="suggestion">Building ${escapeHtml(platform)} ${legCount}-leg entries...</div>`;
   const avoidQuery = recentPropKeys.length ? `&avoid=${encodeURIComponent(recentPropKeys.join(","))}` : "";
   let data;
   try {
-    data = await api(`/api/entries/suggestions?sport=${encodeURIComponent(sport)}&platform=${encodeURIComponent(platform)}&leg_count=${legCount}&direction=${encodeURIComponent(direction)}&line_mode=${encodeURIComponent(lineMode)}&game_key=${encodeURIComponent(gameKey)}${avoidQuery}`, { timeoutMs: 30000 });
+    data = await api(`/api/entries/suggestions?sport=${encodeURIComponent(sport)}&platform=${encodeURIComponent(platform)}&leg_count=${legCount}&direction=${encodeURIComponent(direction)}&line_mode=${encodeURIComponent(lineMode)}&min_leg_confidence=${encodeURIComponent(minConfidence)}&stat=${encodeURIComponent(stat)}&game_key=${encodeURIComponent(gameKey)}${avoidQuery}`, { timeoutMs: 30000 });
   } catch (error) {
+    if (!filtersAreCurrent()) return;
     list.innerHTML = `<div class="suggestion"><strong>${escapeHtml(platform)} entries could not be generated.</strong><p>${escapeHtml(humanizeErrorText(error.message))}</p><button class="secondary" type="button" data-retry-generator>Try again</button></div>`;
     list.querySelector("[data-retry-generator]")?.addEventListener("click", () => loadProviderSuggestions(platform, sportId, legsId, listId));
     return;
   }
+  if (!filtersAreCurrent()) return;
   const generatedPropKeys = [...new Set(
     (data.suggestions || []).flatMap((suggestion) => suggestion.diversification?.prop_keys || []),
   )];
@@ -5661,7 +5706,12 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
         <span>${Number(diversity.reused_props || 0) ? `${Number(diversity.reused_props)} exact picks repeated. Add games or reduce card size for more variety.` : "No exact props repeated across this batch"}${data.performance?.source === "daily_briefing_snapshot" ? " · Briefing shortlist" : ""}</span>
       </div>`
     : "";
-  list.innerHTML = restoredNote + qualityNote + diversityNote + data.suggestions.map((suggestion, index) => `
+  const reviewedPlayers = data.reviewed_qualifying_players;
+  const qualifyingNote = data.qualifying_players == null ? "" : `<div class="generator-diversity-note" role="status">
+    <strong>${reviewedPlayers == null ? "" : `${Number(reviewedPlayers)} after review · `}${Number(data.qualifying_players)} before review</strong>
+    <span>Unique players at ${Number(minConfidence)}%+. After review counts only cards where every leg met the minimum.</span>
+  </div>`;
+  list.innerHTML = qualifyingNote + restoredNote + qualityNote + diversityNote + (data.suggestions.map((suggestion, index) => `
     <div class="suggestion ${gradeClass(suggestion.grade)}">
       <div class="suggestion-top">
         <span class="pill">${escapeHtml(platform)} #${suggestion.rank} · ${suggestion.leg_count} Legs</span>
@@ -5681,7 +5731,7 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
         <button class="secondary" data-explain-provider-suggestion="${index}">Why?</button>
       </div>
     </div>
-  `).join("") || `<div class="suggestion"><strong>${data.mode === "waiting_for_same_day_lines" ? "No same-day card available." : "No card cleared the safeguards."}</strong><p>${escapeHtml(data.message || `No ${platform} ${legCount}-leg card cleared the selected game and direction. Try fewer legs or another filter.`)}</p></div>`;
+  `).join("") || `<div class="suggestion"><strong>${data.mode === "waiting_for_same_day_lines" ? "No same-day card available." : "No card cleared the safeguards."}</strong><p>${escapeHtml(data.message || `No ${platform} ${legCount}-leg card cleared the selected game and direction. Try fewer legs or another filter.`)}</p></div>`);
   list.querySelectorAll("[data-load-provider-suggestion]").forEach((button) => {
     button.addEventListener("click", () => {
       const suggestion = data.suggestions[Number(button.dataset.loadProviderSuggestion)];

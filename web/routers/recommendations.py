@@ -24,8 +24,8 @@ class RecommendationDependencies:
     auto_paper: Callable[[AutoPaperCalibrationPayload], dict]
     start_auto_paper: Callable[[AutoPaperCalibrationPayload], dict]
     paper_calibration_status: Callable[[], dict]
-    entry_suggestions: Callable[[str, str, int, set[str], str, str, str], dict]
-    generator_games: Callable[[str, str], dict]
+    entry_suggestions: Callable[[str, str, int, set[str], str, str, str, float, str], dict]
+    generator_games: Callable[[str, str, str, str, str], dict]
     builder_offers: Callable[[str, str, str], dict]
     confirmed_suggestions: Callable[[str, str], dict]
     crazy_six: Callable[[str, str], dict]
@@ -146,16 +146,18 @@ def entry_suggestions(
     game_key: str = "",
     deps: DepsRec = None,  # type: ignore[assignment]
     line_mode: str = "standard",
+    min_leg_confidence: float = 0,
+    stat: str = "",
 ) -> dict:
     _deps = deps if isinstance(deps, RecommendationDependencies) else get_deps()
     avoid_prop_keys = {key for key in avoid.split(",") if key}
-    return _request(lambda: _deps.entry_suggestions(sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode))
+    return _request(lambda: _deps.entry_suggestions(sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode, min_leg_confidence, stat))
 
 
 @router.get("/api/entries/generator-games")
-def generator_games(sport: str = "All Sports", platform: str = "PrizePicks", deps: DepsRec = None) -> dict:  # type: ignore[assignment]
+def generator_games(sport: str = "All Sports", platform: str = "PrizePicks", deps: DepsRec = None, line_mode: str = "", direction: str = "Both", stat: str = "") -> dict:  # type: ignore[assignment]
     _deps = deps if isinstance(deps, RecommendationDependencies) else get_deps()
-    return _deps.generator_games(sport, platform)
+    return _deps.generator_games(sport, platform, line_mode, direction, stat)
 
 
 @router.get("/api/entries/builder-offers")

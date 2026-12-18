@@ -1,1 +1,1 @@
-STATIC_ASSET_VERSION = "20261130-stake-balance"
+STATIC_ASSET_VERSION = "20261217-generator-confidence-review"

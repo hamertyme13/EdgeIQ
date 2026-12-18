@@ -137,3 +137,35 @@ eval(source.slice(source.indexOf('async function loadProviderSuggestions('), sou
 })().catch(error => { console.error(error); process.exitCode = 1; });
 '''
     subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_generator_shows_zero_reviewed_qualifiers_at_the_selected_floor():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required")
+    script = r'''
+const assert = require('node:assert/strict');
+const source = require('fs').readFileSync('web/static/app.js', 'utf8');
+const list = {innerHTML: '', querySelectorAll() { return []; }};
+const elements = {
+  'prizepicks-suggestions-list': list,
+  'prizepicks-generator-sport': {value: 'NBA'},
+  'prizepicks-generator-legs': {value: '2'},
+  'prizepicks-generator-min-confidence': {value: '50'},
+};
+global.$ = id => elements[id];
+global.marketState = {generatorRecentProps: {}};
+global.escapeHtml = value => String(value);
+global.humanizeErrorText = value => value;
+global.api = async url => {
+  assert.match(url, /min_leg_confidence=50/);
+  return {suggestions: [], qualifying_players: 4, reviewed_qualifying_players: 0};
+};
+eval(source.slice(source.indexOf('async function loadProviderSuggestions('), source.indexOf('async function loadConfirmedEntries(')));
+(async () => {
+  await loadProviderSuggestions('PrizePicks','prizepicks-generator-sport','prizepicks-generator-legs','prizepicks-suggestions-list');
+  assert.match(list.innerHTML, /0 after review · 4 before review/);
+  assert.match(list.innerHTML, /Unique players at 50%\+/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+    subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)

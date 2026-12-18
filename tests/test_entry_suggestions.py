@@ -1,7 +1,28 @@
+from dataclasses import replace
+
 import analytics.entry_suggestions as suggestions_module
 from analytics.entry_suggestions import prop_exposure_key, suggest_entries
 from models.platform import Platform
 from services.offer_snapshot import offer_fingerprint
+
+
+def test_minimum_leg_confidence_uses_feedback_adjusted_probability(monkeypatch):
+    original = suggestions_module._props_from_feed
+    monkeypatch.setattr(suggestions_module, "_props_from_feed", lambda row, *args, **kwargs: [
+        replace(prop, confidence=row["confidence"]) for prop in original(row, *args, **kwargs)
+    ])
+    monkeypatch.setattr(suggestions_module, "settled_feedback_entries", lambda: [])
+    monkeypatch.setattr(suggestions_module, "feedback_adjustment", lambda confidence, *_: -3 if confidence == 62 else 0)
+    rows = [{"player": f"Player {i}", "team": f"T{i}", "league": "NBA", "stat": "Points",
+             "line": 10.5, "projection": 13, "direction": "Over", "confidence": confidence}
+            for i, confidence in enumerate([70, 65, 62])]
+    qualifying_players = set()
+    assert not suggest_entries(rows, "NBA", Platform.PRIZEPICKS, leg_count=3,
+                               apply_feedback=True, min_leg_confidence=60, qualifying_players=qualifying_players)
+    assert qualifying_players == {"player0", "player1"}
+    cards = suggest_entries(rows, "NBA", Platform.PRIZEPICKS, leg_count=2,
+                            apply_feedback=True, min_leg_confidence=60)
+    assert cards and all(prop.confidence >= 60 for card in cards for prop in card.entry.props)
 
 
 def test_prefilter_reaches_distinct_prizepicks_players_before_alternate_stats():

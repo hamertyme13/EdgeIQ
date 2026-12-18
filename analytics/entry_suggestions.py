@@ -56,6 +56,8 @@ def suggest_entries(
     locked_picks: tuple = (),
     replaced_picks: tuple = (),
     line_mode: str = "standard",
+    min_leg_confidence: float = 0.0,
+    qualifying_players: set[str] | None = None,
 ) -> list[SuggestedEntry]:
     if leg_count < 2:
         raise ValueError("Suggested entries need at least two legs.")
@@ -65,6 +67,13 @@ def suggest_entries(
         sport,
         limit=candidate_pool_limit or (max(32, leg_count * 4) if direction_filter in {"Over", "Under"} else max(8, leg_count * 2)),
     )
+    def limit_per_player(candidates: list[Prop]) -> list[Prop]:
+        if line_mode != "mixed":
+            return _top_markets_per_player(candidates, per_player=1, limit=48)
+        return [prop for kind in ("goblin", "demon") for prop in _top_markets_per_player(
+            [row for row in candidates if row.line_offer_type.lower() == kind], per_player=1, limit=24,
+        )]
+
     if line_mode == "mixed":
         recommendation_props = [
             row for kind in (False, True)
@@ -125,12 +134,8 @@ def suggest_entries(
         candidates = [prop for prop in candidates if canonical_person_key(prop.player.name) not in locked_players
                       and revision_pick_key(prop) not in replaced_picks]
     candidates.sort(key=_candidate_sort_key, reverse=True)
-    if line_mode == "mixed":
-        candidates = [prop for kind in ("goblin", "demon") for prop in _top_markets_per_player(
-            [row for row in candidates if row.line_offer_type.lower() == kind], per_player=1, limit=24,
-        )]
-    else:
-        candidates = _top_markets_per_player(candidates, per_player=1, limit=48)
+    if not min_leg_confidence:
+        candidates = limit_per_player(candidates)
     adjusted_candidates: dict[int, Prop] = {}
     if apply_feedback:
         feedback_entries = settled_feedback_entries()
@@ -141,6 +146,16 @@ def suggest_entries(
                 confidence_adjustment=adjustment,
                 confidence=max(0.0, min(100.0, prop.confidence + adjustment)),
             )
+
+    def qualifies(prop: Prop) -> bool:
+        return (adjusted_candidates.get(id(prop), prop).confidence or 0) >= min_leg_confidence
+
+    if min_leg_confidence:
+        if not all(qualifies(prop) for prop in locked):
+            return []
+        candidates = limit_per_player([prop for prop in candidates if qualifies(prop)])
+        if qualifying_players is not None:
+            qualifying_players.update(canonical_person_key(prop.player.name) for prop in (*locked, *candidates))
 
     scored_combinations: set[tuple[int, ...]] = set()
 

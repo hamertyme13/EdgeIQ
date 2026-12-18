@@ -14457,7 +14457,7 @@ configure_recommendation_router(
         auto_paper=lambda payload: _auto_paper_calibration(payload),
         start_auto_paper=lambda payload: _start_auto_paper_calibration_job(payload),
         paper_calibration_status=lambda: _paper_calibration_status_payload(),
-        entry_suggestions=lambda sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode: build_entry_suggestions_payload(
+        entry_suggestions=lambda sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode, min_leg_confidence, stat: build_entry_suggestions_payload(
             sport,
             platform,
             leg_count,
@@ -14488,14 +14488,21 @@ configure_recommendation_router(
             game_key=game_key,
             prefer_broad_pool=True,
             line_mode=line_mode,
+            min_leg_confidence=min_leg_confidence,
+            stat=stat,
         ),
-        generator_games=lambda sport, platform: build_generator_games_payload(
+        generator_games=lambda sport, platform, line_mode, direction, stat: build_generator_games_payload(
             sport,
             platform,
             fetch_props=lambda selected_platform, sport_filter: _generator_game_cached_props(
                 selected_platform, sport_filter,
             ),
-            props_by_platform=lambda selected_platform, props: _props_by_platform_from_props(selected_platform, props),
+            props_by_platform=lambda selected_platform, props: _props_by_platform_from_props(
+                selected_platform, props, **({"preserve_alternates": True} if line_mode else {}),
+            ),
+            line_mode=line_mode if platform == "PrizePicks" else "",
+            direction=direction,
+            stat=stat,
         ),
         builder_offers=lambda sport, platform, player: build_builder_offers_payload(
             sport,
