@@ -4,7 +4,6 @@ from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 
 from analytics.kelly import size_kelly
-
 from repository.repositories.bankroll_transaction_repository import BankrollTransactionRepository
 
 

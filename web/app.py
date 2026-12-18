@@ -155,6 +155,10 @@ from web.application.bankroll_service import (
     bankroll_transactions_payload as build_bankroll_transactions_payload,
 )
 from web.application.bankroll_service import (
+    entry_kelly_preview,
+    entry_stake_guidance,
+)
+from web.application.bankroll_service import (
     save_bankroll_transaction_payload as build_save_bankroll_transaction_payload,
 )
 from web.application.bankroll_service import (
