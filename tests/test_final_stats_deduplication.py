@@ -19,6 +19,7 @@ from repository.repositories.player_identity_repository import PlayerIdentityRep
         ("NBA", "Jalen Brunson", "NYK", "Rebounds", "ORL @ NYK", "ORL@NY", "2026-10-25T19:00:00-04:00", 3),
         ("NCAAF", "CJ Bailey", "NCST", "Passing Yards", "NCST @ STAN", "NCSU@STAN", "2026-10-23T23:00:00Z", 256),
         ("NCAAF", "John Mateer", "OKLA", "Passing Yards", "OKLA @ FLA", "OU@FLA", "2026-11-07T19:45:00-05:00", 207),
+        ("NCAAM", "Tounde Yessoufou", "SJU", "Rebounds", "CLMB @ SJU", "COLU@SJU", "2026-12-01T18:30:00-05:00", 4),
     ],
 )
 def test_settlement_matches_provider_and_final_team_abbreviations(
@@ -39,6 +40,31 @@ def test_settlement_matches_provider_and_final_team_abbreviations(
     assert matched["actual"] == actual
 
 
+@pytest.mark.parametrize(
+    ("sport", "team", "final_team", "saved_game", "final_game"),
+    [
+        ("NFL", "LA", "LAR", "LA @ SF", "LAR@SF"),
+        ("NFL", "JAC", "JAX", "PIT @ JAC", "PIT@JAX"),
+        ("NCAAF", "TARL", "TAR", "SDAK @ TARL", "SDAK@TAR"),
+    ],
+)
+def test_settlement_normalizes_both_player_team_and_matchup(
+    tmp_path, monkeypatch, sport, team, final_team, saved_game, final_game,
+):
+    _isolated_database(tmp_path, monkeypatch)
+    FinalStatsRepository.upsert_many([{
+        "player": "Test Player", "team": final_team, "sport": sport, "stat": "Receiving Yards",
+        "game": final_game, "game_date": "2026-12-12", "actual": 38, "status": "played", "source": "espn",
+    }])
+    prop = {
+        "player": "Test Player", "team": team, "sport": sport, "stat": "Receiving Yards",
+        "game": saved_game, "game_time": "2026-12-12T20:00:00-05:00",
+    }
+    assert FinalStatsRepository.find_result(prop)["actual"] == 38
+    assert FinalStatsRepository.find_result({**prop, "game": f"{team} @ OTHER"}) is None
+    assert FinalStatsRepository.find_result({**prop, "team": "OTHER"}) is None
+
+
 def test_oklahoma_alias_does_not_match_a_different_opponent(tmp_path, monkeypatch):
     _isolated_database(tmp_path, monkeypatch)
     FinalStatsRepository.upsert_many([{
@@ -50,6 +76,49 @@ def test_oklahoma_alias_does_not_match_a_different_opponent(tmp_path, monkeypatc
         "player": "John Mateer", "team": "OKLA", "sport": "NCAAF", "stat": "Passing Yards",
         "game": "OKLA @ TEX", "game_time": "2026-11-07T19:45:00-05:00",
     }) is None
+
+
+def test_auto_settlement_uses_matching_espn_finals_across_team_aliases(tmp_path, monkeypatch):
+    from web import app as web_app
+
+    _isolated_database(tmp_path, monkeypatch)
+    FinalStatsRepository.upsert_many([
+        {
+            "player": player, "team": team, "sport": "NCAAM", "stat": "Rebounds",
+            "game": "COLU@SJU", "game_date": "2026-12-01", "source": "espn",
+            "actual": actual, "status": "played",
+        }
+        for player, team, actual in [
+            ("Tounde Yessoufou", "SJU", 4),
+            ("Columbia Player", "COLU", 7),
+        ]
+    ])
+    saved = {}
+    monkeypatch.setattr(
+        web_app.EntryRepository, "settle",
+        lambda entry_id, result, **kwargs: saved.update(id=entry_id, result=result, **kwargs),
+    )
+    monkeypatch.setattr(web_app.ResearchEvidenceRepository, "record_outcome", lambda _: None)
+    monkeypatch.setattr(web_app, "_record_settlement_audit", lambda *args: None)
+    props = [
+        {
+            "player": player, "team": team, "sport": "NCAAM", "stat": "Rebounds",
+            "game": "CLMB @ SJU", "game_time": "2026-12-01T18:30:00-05:00",
+            "direction": "Over", "line": 6,
+        }
+        for player, team in [("Tounde Yessoufou", "SJU"), ("Columbia Player", "CLMB")]
+    ]
+
+    result = web_app._check_entry_result(
+        {"id": 3329, "placed_at": "2026-12-01T16:00:00-05:00", "props": props},
+        allow_estimates=False,
+    )
+
+    assert result["settled"] is True
+    assert saved["result"] == "Loss"
+    assert [(leg["actual"], leg["result"], leg["source"]) for leg in saved["leg_results"]] == [
+        (4, "Loss", "espn"), (7, "Win", "espn"),
+    ]
 
 
 def test_settlement_rejects_wrong_final_team_for_same_player_and_game(tmp_path, monkeypatch):

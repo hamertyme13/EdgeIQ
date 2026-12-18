@@ -420,6 +420,19 @@ def test_settlement_blocks_saved_date_that_conflicts_with_locked_offer(monkeypat
     assert not web_app._settlement_offer_schedule_conflict({**prop, "game_time": "2026-11-21T15:30:00-05:00"})
 
 
+def test_settlement_accepts_locked_offer_with_equivalent_team_codes(monkeypatch):
+    prop = {
+        "offer_snapshot_id": "locked", "sport": "NFL",
+        "game": "PIT @ JAC", "game_time": "2026-12-15T01:15:00Z",
+    }
+    monkeypatch.setattr(web_app.ProviderOfferSnapshotRepository, "get", lambda _: {
+        "game": "PIT @ JAX", "game_start": "2026-12-14T20:15:00-05:00",
+    })
+    assert not web_app._settlement_offer_schedule_conflict(prop)
+    assert web_app._settlement_offer_schedule_conflict({**prop, "game": "PHI @ JAC"})
+    assert web_app._settlement_offer_schedule_conflict({**prop, "game_time": "2026-12-14T01:15:00Z"})
+
+
 def test_entry_progress_does_not_refresh_providers_by_default(monkeypatch):
     calls = []
     monkeypatch.setattr(web_app.EntryRepository, "pending", lambda: [])
