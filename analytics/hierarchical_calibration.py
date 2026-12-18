@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from analytics.prediction_evidence import deduplicate_outcomes
+from utils.stat_normalization import stat_key
 
 
 def calibrate_probability(
@@ -34,7 +35,7 @@ def calibrate_probability(
     )
     target = {
         "sport": sport.strip().lower(),
-        "stat": stat.lower(),
+        "stat": stat_key(stat),
         "platform": provider.lower(),
         "direction": direction.lower(),
         "projection_source": projection_source.lower(),
@@ -99,7 +100,8 @@ def calibrate_probability(
 
 def _matches(row: dict, target: dict, fields: tuple[str, ...]) -> bool:
     for field in fields:
-        observed = str(row.get(field) or "").strip().lower()
+        value = row.get(field)
+        observed = stat_key(value) if field == "stat" else str(value or "").strip().lower()
         if observed != target[field]:
             return False
     return True

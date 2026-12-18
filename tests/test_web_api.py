@@ -1,6 +1,6 @@
 import base64
 import json
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -2551,6 +2551,52 @@ def test_analyzed_prop_preserves_exact_provider_offer_identity(monkeypatch):
     assert analyzed["provider_offer_id"] == "offer-123"
     assert analyzed["provider_event_id"] == "event-123"
     assert offer_fingerprint(analyzed) == offer_fingerprint(raw)
+
+
+@pytest.mark.parametrize("use_feature_cache", [True, False])
+def test_fast_feed_uses_deeper_evidence_without_widening_recent_baseline(monkeypatch, use_feature_cache):
+    rows = [
+        {
+            "game": "ATL @ DEN",
+            "game_date": (date(2026, 12, 17) - timedelta(days=index + 1)).isoformat(),
+            "actual": 10 if index < 15 else 50,
+            "status": "played",
+            "source": "espn",
+        }
+        for index in range(20)
+    ]
+    rows.insert(0, {**rows[0], "game_date": "2026-12-17", "actual": 90})
+    rows.append({**rows[-1], "game_date": "2026-11-26", "actual": 0, "status": "dnp"})
+    requested = []
+
+    def feature_history(*args, limit, materialize_missing, **kwargs):
+        assert not materialize_missing
+        requested.append(("features", limit))
+        return rows[:limit] if use_feature_cache else []
+
+    def official_history(*args, limit, include_opportunity_context, **kwargs):
+        assert not include_opportunity_context
+        requested.append(("finals", limit))
+        return rows[:limit]
+
+    monkeypatch.setattr(web_app.PlayerFeatureRepository, "history", feature_history)
+    monkeypatch.setattr(web_app.FinalStatsRepository, "history", official_history)
+    monkeypatch.setattr(web_app.LineHistoryRepository, "get_history", lambda *args, **kwargs: [])
+    monkeypatch.setattr(web_app, "_versioned_calibration_rows", lambda: [])
+    monkeypatch.setattr(web_app, "prediction_for_matchup", lambda *args: None)
+    raw = {
+        "player": "Test Player", "team": "ATL", "league": "NBA", "stat": "Rebounds",
+        "line": 8.5, "platform": "PrizePicks", "game": "ATL @ DEN", "game_time": "2026-12-17T23:00:00Z",
+    }
+
+    result = web_app._analyzed_feed_prop(raw, persist_evidence=False)
+    snapshot = result["forecast_snapshot"]
+    assert requested == ([("features", 30)] if use_feature_cache else [("features", 30), ("finals", 30)])
+    assert snapshot["features"]["verified_games"] == 20
+    assert snapshot["features"]["recent_game_window"] == 15
+    assert snapshot["features"]["recent_15_average"] == 10
+    assert snapshot["distribution"]["median"] == 10
+    assert result["forecast_paid_eligible"] is False  # No calibrated segment evidence.
 
 
 def test_analyzed_prop_keeps_verifiable_market_receipt(monkeypatch):

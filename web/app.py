@@ -61,7 +61,7 @@ from analytics.model_registry import OPPORTUNITY_CHALLENGER_VERSION, PRODUCT_MOD
 from analytics.outcome_learning import outcome_comparison
 from analytics.pickem_payouts import payout_analysis, payout_schedule
 from analytics.prediction_evidence import deduplicate_outcomes
-from analytics.probabilistic_forecast import forecast_probability_at_line, forecast_prop
+from analytics.probabilistic_forecast import MIN_HISTORY_FOR_PAID, forecast_probability_at_line, forecast_prop
 from analytics.projection import auto_projection
 from analytics.prop_metrics import calculate_confidence, calculate_directional_edge, calculate_edge
 from analytics.push_risk import push_risk
@@ -7578,11 +7578,13 @@ def _analyzed_feed_prop(raw: dict, *, persist_evidence: bool = True) -> dict:
     raw_projection = raw.get("projection")
     auto_projected = raw_projection in (None, "")
     initial_direction = _normalize_direction(raw.get("direction") or "Over")
+    # Leave room for ineligible rows without widening the forecast's 15-game baseline.
+    history_limit = 100 if persist_evidence else MIN_HISTORY_FOR_PAID + 10
     history = PlayerFeatureRepository.history(
         raw.get("player", ""),
         raw.get("league", ""),
         raw.get("stat", ""),
-        limit=100 if persist_evidence else 15,
+        limit=history_limit,
         team=raw.get("team", ""),
         materialize_missing=persist_evidence,
     )
@@ -7591,7 +7593,7 @@ def _analyzed_feed_prop(raw: dict, *, persist_evidence: bool = True) -> dict:
             raw.get("player", ""),
             raw.get("stat", ""),
             sport=raw.get("league", ""),
-            limit=100 if persist_evidence else 15,
+            limit=history_limit,
             team=raw.get("team", ""),
             include_opportunity_context=persist_evidence,
         )
