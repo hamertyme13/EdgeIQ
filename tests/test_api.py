@@ -7,6 +7,7 @@ def test_get_games_uses_provider_cache(monkeypatch):
     class _Response:
         data = expected
 
+    monkeypatch.setenv("ODDS_API_KEY", "test-key")
     monkeypatch.setattr("services.odds.get_json", lambda *args, **kwargs: _Response())
 
     assert get_games() == expected
