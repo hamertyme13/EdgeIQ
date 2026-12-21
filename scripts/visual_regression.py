@@ -87,10 +87,11 @@ def capture_view(page: Page, viewport_name: str, view_name: str) -> dict:
         assert page.locator('#performance-recovery-summary').get_by_text('No settled entries yet').count() == 1
         assert not page.locator('#monthly-profit-log').is_visible()
         assert not page.locator('#monthly-profit-current').is_visible()
-        page.locator('.results-monthly-history summary').click()
+        monthly_log = page.locator('.results-monthly-history:has(#monthly-profit-log) > summary')
+        monthly_log.click()
         assert page.locator('#monthly-profit-log').is_visible()
         assert page.locator('#monthly-profit-current').is_visible()
-        page.locator('.results-monthly-history summary').click()
+        monthly_log.click()
     issues = visual_issues(page)
     screenshot = OUTPUT / f"{viewport_name}-{view_name.lower()}.png"
     page.screenshot(path=screenshot, full_page=True)
@@ -423,6 +424,7 @@ def capture_model_track_record(page: Page, viewport_name: str) -> dict:
 
 
 def capture_recommendation_compare(page: Page, viewport_name: str) -> dict:
+    page.clock.set_fixed_time(datetime(2026, 7, 15, 17, tzinfo=UTC))
     page.route("**/api/analytics/model-track-record?*", lambda route: route.fulfill(json={
         "truncated": False,
         "versions": [{"model_version": "v2.4", "platform": "PrizePicks", "direction": "Over",
@@ -442,7 +444,11 @@ def capture_recommendation_compare(page: Page, viewport_name: str) -> dict:
          edgeiq_score:{score:79},calibration_presentation:{model_probability:65,calibrated_probability:60,
          segment_sample_size:105,label:'Calibrated'},counterargument:{fragility_label:'Moderate',fragility_score:35},
          recommendation_freshness:{status:'fresh'},recommendation_eligibility:{paper_ready:true}}
-      ];
+      ].map((row, index) => ({
+        ...row, game: 'AAA @ BBB', game_time: '2026-07-15T23:00:00Z',
+        provider_offer_id: 'comparison-fixture-' + index, end_to_end_confirmed: true,
+        provider_offer_verified_at: new Date().toISOString(), feature_as_of: new Date().toISOString(),
+      }));
       const data = {sport:'WNBA',platform:'Both',top_opportunities:rows,summary:{confirmed_props:2},
         sections:{bet:[],paper:[],watch:[],avoid:[]},games_today:[],cache:{hit:true},user:{greeting:'Good morning.'}};
       state.dailyBriefing = data;
@@ -468,6 +474,7 @@ def capture_recommendation_compare(page: Page, viewport_name: str) -> dict:
     screenshot = OUTPUT / f"{viewport_name}-recommendation-compare.png"
     page.screenshot(path=screenshot, full_page=True)
     page.unroute("**/api/analytics/model-track-record?*")
+    page.clock.set_fixed_time(datetime.now(UTC))
     return {"viewport": viewport_name, "view": "Recommendation comparison", "screenshot": str(screenshot), **issues}
 
 
@@ -540,23 +547,21 @@ def capture_research_details(page: Page, viewport_name: str) -> list[dict]:
     }
     page.route("**/api/players/*/research?*", lambda route: route.fulfill(json=payload))
     page.evaluate("""async () => {
-        document.getElementById('research-player').value = 'Example Player';
-        document.getElementById('research-stat').value = 'Points';
+        document.getElementById('research-context-player').value = 'Example Player';
+        document.getElementById('research-context-stat').value = 'Points';
         await loadPlayerResearch({preventDefault() {}});
     }""")
     panel = page.locator("#player-research-result")
     assert panel.locator(".consumer-research-section").count() == 7
-    assert panel.locator(".player-workspace-nav a").count() == 8
+    assert panel.get_by_role("tab").count() == 5
     assert "Research only" in panel.locator(".player-workspace-overview").inner_text()
-    panel.locator(".player-workspace-nav a").filter(has_text="Model Performance").click()
-    assert panel.locator("details[open]").count() == 1
-    panel.locator("details[open]").evaluate_all("els => els.forEach(el => el.open = false)")
-    assert panel.locator(".consumer-research-section[open]").count() == 0
     results = []
     for expanded in (False, True):
         if expanded:
-            panel.locator("summary").evaluate_all("els => els.forEach(el => el.parentElement.open = true)")
-            assert "Unavailable" in panel.inner_text()
+            panel.get_by_role("tab", name="Evidence", exact=True).click()
+            evidence = panel.get_by_role("tabpanel", name="Evidence", exact=True)
+            evidence.get_by_text("Model Performance", exact=True).click()
+            assert "No qualifying independently settled pregame predictions" in evidence.inner_text()
         issues = visual_issues(page)
         assert not issues["horizontal_overflow"], issues
         assert not issues["clipped_buttons"], issues
@@ -674,15 +679,20 @@ def capture_best_lines(page: Page, viewport_name: str) -> dict:
     assert page.evaluate('entryReviewState.lastAnalysis === null && entryReviewState.lastEntryPayload === null')
     assert page.locator('#place-entry').is_disabled()
     assert page.evaluate('state.entryProps[0].direction') == 'Over'
+    page.locator('[data-entry-step="props"]').click()
     assert 'Direction unavailable' in page.locator('#entry-props').inner_text()
-    assert 'AAA @ BBB · 61.5% confidence · Provider-backed' in page.locator('#entry-props').inner_text()
+    leg_evidence = page.locator('#entry-props .entry-leg-evidence').inner_text()
+    for detail in ('AAA @ BBB', '61.5% confidence', 'Provider-backed'):
+        assert detail in leg_evidence, leg_evidence
     if viewport_name == 'mobile':
-        assert page.locator('.entry-action-dock').evaluate(
-            "(element) => getComputedStyle(element).position") == 'static'
+        assert not page.locator('.entry-action-dock').is_visible()
         assert page.locator('#entry-props tr[data-entry-leg]').evaluate(
             "(element) => getComputedStyle(element).display") == 'grid'
         assert not visual_issues(page)['horizontal_overflow']
     page.locator('[data-edit-prop="0"]').click()
+    if viewport_name == 'mobile':
+        assert page.locator('.entry-action-dock').evaluate(
+            "(element) => getComputedStyle(element).position") == 'static'
     assert page.locator('[data-edit-field="direction"] option', has_text='Over').get_attribute('disabled') is not None
     page.locator('[data-edit-field="direction"]').select_option(label='Under')
     page.locator('[data-save-prop="0"]').click()
