@@ -29,6 +29,28 @@ def _generator_game_key(prop: dict) -> str:
     return f"{sport}|{matchup}" if sport else ""
 
 
+def _generator_line_allowed(prop: dict, line_mode: str) -> bool:
+    offer_type = str(prop.get("line_offer_type") or prop.get("odds_type") or "standard").strip().lower()
+    if line_mode == "mixed":
+        return offer_type in {"goblin", "demon"}
+    if offer_type != line_mode:
+        return False
+    if line_mode != "standard":
+        return True
+    # A posted standard threshold can carry adjusted pricing without being a Goblin or Demon.
+    return not (
+        any(prop.get(flag) for flag in ("adjusted_line", "is_discounted_line", "is_premium_line", "is_promo"))
+        or prop.get("flash_sale_line") is not None
+        or (prop.get("adjusted_odds") and not (
+            (prop.get("line_offer_type") or prop.get("odds_type")) and _generator_offer_id(prop)
+        ))
+    )
+
+
+def _generator_offer_id(prop: dict) -> str:
+    return str(prop.get("provider_offer_id") or prop.get("projection_id") or prop.get("offer_id") or "")
+
+
 def filter_ask_entry_offers(props: list[dict], game_keys: set[str], standard_only: bool) -> list[dict]:
     return [
         prop for prop in props
@@ -56,13 +78,7 @@ def generator_games_payload(
     sport_filter = _sport_filter(sport)
     candidates = fetch_props(platform, sport_filter)
     if line_mode:
-        modes = {"standard": {"standard"}, "goblin": {"goblin"}, "demon": {"demon"}, "mixed": {"goblin", "demon"}}
-        allowed = modes.get(line_mode, set())
-        candidates = [prop for prop in candidates if str(
-            prop.get("line_offer_type") or prop.get("odds_type") or "standard"
-        ).strip().lower() in allowed and (line_mode != "standard" or not any(
-            prop.get(flag) for flag in ("adjusted_line", "adjusted_odds", "is_discounted_line", "is_premium_line")
-        ))]
+        candidates = [prop for prop in candidates if _generator_line_allowed(prop, line_mode)]
     if direction in {"Over", "Under"}:
         candidates = [prop for prop in candidates
                       if direction in (prop.get("allowed_directions") or ("Over", "Under"))
@@ -466,12 +482,7 @@ def entry_suggestions_payload(
             rows = [row for row in rows if stat_key(row.get("stat")) == selected_stat]
         if entry_platform != "PrizePicks":
             return rows
-        allowed = {"goblin", "demon"} if line_mode == "mixed" else {line_mode}
-        return [row for row in rows if str(
-            row.get("line_offer_type") or row.get("odds_type") or "standard"
-        ).strip().lower() in allowed and (line_mode != "standard" or not any(
-            row.get(flag) for flag in ("adjusted_line", "adjusted_odds", "is_premium_line", "is_discounted_line")
-        ))]
+        return [row for row in rows if _generator_line_allowed(row, line_mode)]
     selected_game_keys = {key.strip() for key in game_key.split(",") if key.strip()}
     if len(selected_game_keys) > 64 or len(game_key) > 8192 or any(len(key) > 160 for key in selected_game_keys):
         raise RecommendationRequestError("Choose up to 64 games from today's available matchups.")
@@ -545,7 +556,8 @@ def entry_suggestions_payload(
         tuple(
             (str(prop.get("platform") or ""), str(prop.get("player") or ""), str(prop.get("stat") or ""),
              float(prop.get("line") or 0.0), str(prop.get("direction") or ""),
-             str(prop.get("offer_snapshot_id") or ""), str(prop.get("_generator_pool_source") or ""))
+             str(prop.get("offer_snapshot_id") or ""), str(prop.get("_generator_pool_source") or ""),
+             _generator_offer_id(prop), bool(prop.get("adjusted_odds")))
             for prop in raw_props[:150]
         ),
     )
@@ -656,6 +668,18 @@ def entry_suggestions_payload(
             )
     restored_board = any(prop.get("_generator_pool_source") == "saved_provider_board" for prop in raw_props)
     serialized = [serialize_suggestion(suggestion) for suggestion in suggestions]
+    adjusted_price_ids = {
+        _generator_offer_id(prop) for _, rows in platform_pairs for prop in rows
+        if entry_platform == "PrizePicks" and line_mode == "standard" and prop.get("adjusted_odds")
+    } - {""}
+    for card in serialized:
+        if any(_generator_offer_id(leg) in adjusted_price_ids for leg in card.get("entry", {}).get("props", [])):
+            release = card.get("release_status") or {}
+            card["release_status"] = {**release, "ok": False, "blocks": [
+                *release.get("blocks", []), "The sportsbook adjusted the payout on a standard line; verify the exact payout.",
+            ]}
+            if "pass" not in str(card.get("action") or "").lower():
+                card["action"] = "Track on Paper"
     if min_leg_confidence:
         serialized = [
             card for card in serialized

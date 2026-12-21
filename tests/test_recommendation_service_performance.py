@@ -100,6 +100,38 @@ def test_stat_filter_keeps_game_counts_and_suggestions_on_the_same_market() -> N
     assert missing["suggestions"] == [] and missing["mode"] == "stat_unavailable"
 
 
+def test_prizepicks_points_generator_keeps_standard_lines_with_adjusted_prices() -> None:
+    base = {"platform": "PrizePicks", "league": "NBA", "game": "IND @ LAC",
+            "game_time": "2026-12-21T03:00:00Z", "line": 20.5, "stat": "Points",
+            "line_offer_type": "standard", "adjusted_odds": True, "adjusted_line": False}
+    props = [
+        {**base, "player": "A", "projection_id": "1"},
+        {**base, "player": "B", "projection_id": "2"},
+        {**base, "player": "C", "projection_id": "3", "line_offer_type": "goblin", "adjusted_line": True},
+        {**base, "player": "D", "projection_id": "4", "is_promo": True},
+        {**base, "player": "E", "projection_id": "5", "stat": "PRA"},
+    ]
+
+    def group(platform, rows):
+        return [(platform, rows)] if rows else []
+
+    games = generator_games_payload(
+        "NBA", "PrizePicks", fetch_props=lambda *_: props, props_by_platform=group, line_mode="standard", stat="Points",
+    )
+    assert games["coverage"] == {"supported_offers": 2, "unique_players": 2}
+    result = entry_suggestions_payload(
+        "NBA", "PrizePicks", 2, stat="Points", canonical_platform=lambda value: value,
+        entry_platforms={"PrizePicks"}, cached_briefing=lambda *_: {},
+        fetch_props=lambda *_: props, props_by_platform=group, mixed_risk=lambda *_: [],
+        suggest=lambda rows, *_a, **_kw: [{"entry": {"props": rows}, "release_status": {"ok": True}}],
+        serialize_suggestion=lambda value: value,
+    )
+    card, = result["suggestions"]
+    assert [row["player"] for row in card["entry"]["props"]] == ["A", "B"]
+    assert card["action"] == "Track on Paper"
+    assert not card["release_status"]["ok"]
+
+
 def test_generator_counts_unique_players_on_cards_that_clear_completed_review() -> None:
     props = [
         {"platform": "PrizePicks", "league": "NBA", "game": "ATL @ DEN",
