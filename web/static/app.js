@@ -371,7 +371,26 @@ function suggestionMetaRow(suggestion) {
       ${modelTrustBadge(suggestion, props)}
       ${dataStrengthBadges(props)}
     </div>
+    ${suggestionKellyBlock(suggestion)}
   `;
+}
+
+function suggestionKellyBlock(suggestion) {
+  const preview = suggestion?.kelly_scenario;
+  if (!preview) return "";
+  const stake = preview.stake;
+  const label = stake != null ? `Quarter-Kelly estimate ${money(stake)}` : "Kelly estimate unavailable";
+  const basis = preview.assumed_multiplier && preview.available_bankroll != null
+    ? `${money(preview.available_bankroll)} available · ${Number(preview.modeled_probability).toFixed(1)}% all-hit · assumed ${Number(preview.assumed_multiplier)}×`
+    : "";
+  return `<p class="subtle"><strong>${escapeHtml(label)}</strong>${basis ? ` · ${escapeHtml(basis)}` : ""}<br>${escapeHtml(preview.message || "")}</p>`;
+}
+
+function quotedQuarterKelly(bankroll, cap, probability, multiplier) {
+  if (![bankroll, cap, probability, multiplier].every(Number.isFinite) || bankroll < 0 || cap < 0
+      || probability <= 0 || probability >= 1 || multiplier <= 1) return null;
+  const raw = bankroll * 0.25 * (probability - (1 - probability) / (multiplier - 1));
+  return Math.floor(Math.max(0, Math.min(cap, raw)) * 100) / 100;
 }
 
 function confidenceMoveNotes(props = []) {
@@ -2004,10 +2023,17 @@ function propLabel(prop) {
   return `${prop.player} ${prop.direction || "Over"} ${prop.line ?? ""} ${prop.stat || ""}`.trim();
 }
 
+function briefingStakeLabel(card, paidSection) {
+  if (paidSection && card.type !== "candidate" && card.release_status?.ok === true) {
+    return Number(card.stake?.amount) > 0 ? `Suggested stake ${money(card.stake.amount)}` : "No stake suggested";
+  }
+  if (!paidSection && card.release_status?.ok === true) return "No stake shown outside paid review";
+  return "Stake withheld";
+}
+
 function renderBriefingSection(elementId, cards, emptyMessage) {
   $(elementId).innerHTML = cards.map((card, index) => {
     const props = card.props || [];
-    const stake = card.stake || {};
     const trust = card.trust || {};
     const timing = card.timing || {};
     const isHero = elementId === "daily-bet-list";
@@ -2030,10 +2056,11 @@ function renderBriefingSection(elementId, cards, emptyMessage) {
           </div>
         ` : ""}
         ${confidenceMoveNotes(props)}
+        ${suggestionKellyBlock(card.suggestion)}
         <div class="briefing-card-meta">
           ${trust.label ? `<span>Trust ${Number(trust.score || 0).toFixed(0)} · ${escapeHtml(trust.label)}</span>` : ""}
           ${timing.label ? `<span>${escapeHtml(timing.label)}</span>` : ""}
-          ${stake.unit_label ? `<span>${money(stake.amount || 0)}</span>` : ""}
+          ${card.suggestion?.kelly_scenario ? "" : `<span>${briefingStakeLabel(card, isHero)}</span>`}
           ${card.explanation?.freshness ? `<span>${escapeHtml(card.explanation.freshness.label)}</span>` : ""}
         </div>
         ${card.warnings && card.warnings.length ? `<p class="warning">${card.warnings.map(escapeHtml).join(" · ")}</p>` : ""}
@@ -2881,10 +2908,11 @@ function renderCommandCenter(data) {
       </div>
       <h3>${card.action}</h3>
       <p>${card.summary}</p>
+      ${suggestionKellyBlock(card.suggestion)}
       <div class="timing-metrics">
         <span>Trust ${Number(card.trust?.score || 0).toFixed(0)} · ${card.trust?.label || "No Data"}</span>
         <span>${card.timing?.label || "Monitor"} ${Number(card.timing?.score || 0).toFixed(0)}</span>
-        <span>Stake ${money(card.stake?.amount || 0)}</span>
+        ${card.suggestion?.kelly_scenario ? "" : `<span>${briefingStakeLabel(card, true)}</span>`}
       </div>
       <div class="command-leg-list">
         ${card.props.slice(0, 5).map((prop) => `<span>${shortPropPickText(prop)} <b>${prop.line}</b></span>`).join("")}
@@ -4103,6 +4131,7 @@ function renderAiParlayResponse(data) {
           <button class="secondary ai-alt-button" data-load-ai-suggestion="${index + 1}">
             <span>${escapeHtml(candidate.grade || "-")} · ${escapeHtml(candidate.leg_count)} legs · ${escapeHtml((candidate.entry?.props || []).map((prop) => prop.player).join(", "))}</span>
             ${modelTrustBadge(candidate, candidate.entry?.props || [])}
+            ${candidate.kelly_scenario?.stake != null ? `<span>Quarter-Kelly estimate ${escapeHtml(money(candidate.kelly_scenario.stake))}</span>` : ""}
           </button>
         `).join("")}
       </div>
@@ -5772,6 +5801,38 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
       </div>
     </div>
   `).join("") || `<div class="suggestion"><strong>${data.mode === "waiting_for_same_day_lines" ? "No same-day card available." : "No card cleared the safeguards."}</strong><p>${escapeHtml(data.message || `No ${platform} ${legCount}-leg card cleared the selected game and direction. Try fewer legs or another filter.`)}</p></div>`);
+  list.querySelectorAll("[data-estimate-quoted-kelly]").forEach((button) => {
+    const panel = button.closest("[data-kelly-quote-panel]");
+    const input = panel.querySelector("[data-kelly-multiplier]");
+    const output = panel.querySelector("[data-kelly-quote-result]");
+    const preview = data.suggestions[Number(button.dataset.estimateQuotedKelly)].kelly_scenario;
+    input.addEventListener("input", () => { output.textContent = ""; });
+    button.addEventListener("click", async () => {
+      const multiplier = input.valueAsNumber;
+      if (!Number.isFinite(multiplier) || multiplier <= 1) {
+        output.textContent = "Enter the total payout multiplier shown for your Power card, greater than 1×.";
+        return;
+      }
+      button.disabled = true;
+      try {
+        const dashboard = await api("/api/dashboard");
+        if (input.valueAsNumber !== multiplier) return;
+        const bankroll = Number(dashboard.bankroll);
+        const basis = preview.payout_input;
+        if (bankroll !== preview.available_bankroll || Number(dashboard.pending_entry_exposure || 0) !== basis.reserved_bankroll) {
+          output.textContent = "Your bankroll or reserved exposure changed. Generate the card again to refresh the stake limits.";
+          return;
+        }
+        const stake = quotedQuarterKelly(bankroll, basis.stake_cap, basis.all_hit_probability, multiplier);
+        output.textContent = stake == null ? "Kelly estimate unavailable." :
+          `Quarter-Kelly estimate ${money(stake)} · ${money(bankroll)} available · ${multiplier}× entered. All-hit Power payout only; excludes Flex, refunds, and reduced cards. ${basis.lockdown ? "Read-only. Loss Protection Lockdown is still active." : "Preview only."}`;
+      } catch (_) {
+        output.textContent = "Could not verify the current bankroll. Try again.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
   list.querySelectorAll("[data-load-provider-suggestion]").forEach((button) => {
     button.addEventListener("click", () => {
       const suggestion = data.suggestions[Number(button.dataset.loadProviderSuggestion)];
@@ -5823,7 +5884,7 @@ async function loadPastHitsCard() {
       return `<li><strong>${escapeHtml(prop.player)} · ${escapeHtml(prop.direction)} ${escapeHtml(prop.line)} ${escapeHtml(prop.stat)}</strong>
         <p>${escapeHtml(prop.game)} · ${evidence.wins}/${evidence.decisions} prior games hit today's line · ${evidence.pushes} pushes excluded</p>
         <p class="subtle">Previous line ${escapeHtml(evidence.previous_line ?? "unavailable")} · final ${escapeHtml(evidence.previous_final ?? "unavailable")} · ${escapeHtml(evidence.previous_game || "matchup unavailable")}</p></li>`;
-    }).join("")}</ul><p class="subtle">Historical hit rates are not forecast probabilities. Confirm cached lines before using them.</p>
+    }).join("")}</ul><p class="subtle">Kelly estimate unavailable: historical hit rates are not complete-card forecast probabilities. Analyze this draft in Entry Builder.</p>
       <button class="secondary" type="button" data-load-past-hits>Load as Paper</button>`;
     output.querySelector("[data-load-past-hits]").addEventListener("click", () => {
       if (state.entryProps.length && !window.confirm("Replace the current unsaved draft with this paper card?")) return;
@@ -5856,6 +5917,12 @@ async function loadConfirmedEntries() {
         <span class="subtle">${suggestion.risk_tier || "Standard"} · Score ${suggestion.score}</span>
       </div>
       ${suggestionMetaRow(suggestion)}
+      ${platform === "PrizePicks" && suggestion.kelly_scenario?.payout_input ? `
+        <div class="inline-controls" data-kelly-quote-panel>
+          <label>PrizePicks Power payout (×)<input type="number" min="1" step="any" inputmode="decimal" data-kelly-multiplier></label>
+          <button type="button" class="secondary" data-estimate-quoted-kelly="${index}">Preview Kelly</button>
+          <p class="subtle" data-kelly-quote-result role="status"></p>
+        </div>` : ""}
       <p>${propPickList(suggestion.entry.props)}</p>
       ${confidenceMoveNotes(suggestion.entry.props)}
       ${releaseStatusBlock(suggestion.release_status)}

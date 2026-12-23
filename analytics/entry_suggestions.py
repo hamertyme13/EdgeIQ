@@ -508,6 +508,7 @@ def _prop_from_side(raw: dict, platform: Platform, line: float, trending_count: 
         standard_line=raw.get("standard_line"),
         line_offer_type=str(raw.get("line_offer_type") or raw.get("odds_type") or "standard"),
         adjusted_line=bool(raw.get("adjusted_line") or str(raw.get("line_offer_type") or raw.get("odds_type") or "standard").lower() != "standard"),
+        adjusted_odds=bool(raw.get("adjusted_odds")),
         is_discounted_line=bool(raw.get("is_discounted_line")),
         is_premium_line=bool(raw.get("is_premium_line")),
         line_discount=float(raw.get("line_discount") or 0.0),

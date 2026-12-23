@@ -98,3 +98,5 @@ class Prop:
     forecast_snapshot: dict | None = None
 
     forecast_paid_eligible: bool = False
+
+    adjusted_odds: bool = False

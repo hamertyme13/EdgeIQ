@@ -158,6 +158,8 @@ from web.application.bankroll_service import (
 from web.application.bankroll_service import (
     entry_kelly_preview,
     entry_stake_guidance,
+    overlapping_stakes,
+    suggestion_kelly_scenario,
 )
 from web.application.bankroll_service import (
     save_bankroll_transaction_payload as build_save_bankroll_transaction_payload,
@@ -7292,8 +7294,9 @@ def _optimized_entries(
 
 def _value_ranked_suggestions(suggestions: list, selected_platform: str) -> list[dict]:
     rows = []
+    stake_context = _recommendation_kelly_context() if suggestions else None
     for suggestion in suggestions:
-        serialized = _serialize_suggestion(suggestion)
+        serialized = _serialize_suggestion(suggestion, stake_context=stake_context)
         payload = _entry_payload_from_serialized(serialized["entry"], selected_platform)
         value = _platform_value_check(payload)
         value_delta = float(value.get("value_delta") or 0.0)
@@ -13639,6 +13642,7 @@ def _serialize_prop(prop: Prop) -> dict:
         "standard_line": prop.standard_line,
         "line_offer_type": prop.line_offer_type,
         "adjusted_line": prop.adjusted_line,
+        "adjusted_odds": prop.adjusted_odds,
         "is_discounted_line": prop.is_discounted_line,
         "is_premium_line": prop.is_premium_line,
         "line_discount": prop.line_discount,
@@ -13683,7 +13687,7 @@ def _serialize_prop(prop: Prop) -> dict:
 
 def _serialize_suggestion(
     suggestion, include_release: bool = True, *, model_health: dict | None = None,
-    lineage_feed: dict | None = None,
+    lineage_feed: dict | None = None, include_kelly: bool = True, stake_context: dict | None = None,
 ) -> dict:
     leg_count = suggestion.entry.prop_count
     entry = _serialize_entry(suggestion.entry)
@@ -13713,11 +13717,41 @@ def _serialize_suggestion(
         serialized["release_status"] = _card_release_status(card, model_health=model_health)
         if not serialized["release_status"]["ok"] and "pass" not in str(serialized["action"]).lower():
             serialized["action"] = "Track on Paper"
+    if include_kelly:
+        payout = (
+            _entry_payout_analysis(suggestion.entry)
+            if all(0 < float(prop.confidence or 0) < 100 for prop in suggestion.entry.props) else {}
+        )
+        serialized["kelly_scenario"] = _suggestion_kelly(serialized, payout, stake_context)
     _stamp_current_recommendation_lineage(serialized, groups=("props",), feed=lineage_feed)
     entry["recommendation_snapshot_id"] = serialized.get("recommendation_snapshot_id", "")
     for prop in entry["props"]:
         prop["recommendation_snapshot_id"] = serialized.get("recommendation_snapshot_id", "")
     return serialized
+
+
+def _recommendation_kelly_context() -> dict:
+    day = utc_now().astimezone(ENTRY_DAY_TIME_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+    window = (day.astimezone(UTC), (day + timedelta(days=1)).astimezone(UTC))
+    protection = _loss_protection_payload()
+    return {
+        "dashboard": _cached_dashboard_stats(), "strategy": _bankroll_strategy(),
+        "protection_active": bool(protection.get("active")),
+        "lockdown_preview": bool(protection.get("active") and protection.get("mode") == "lockdown"),
+        "daily_paid_stake": EntryRepository.paid_stake_between(*window),
+        "daily_realized_profit": EntryRepository.realized_paid_profit_between(*window),
+        "pending_entries": EntryRepository.pending(),
+    }
+
+
+def _suggestion_kelly(card: dict, payout: dict, context: dict | None = None) -> dict:
+    context = context if context is not None else _recommendation_kelly_context()
+    entry = card.get("entry") or {}
+    return suggestion_kelly_scenario(
+        **{key: value for key, value in context.items() if key != "protection_active"},
+        payout={**payout, "platform": entry.get("platform")}, props=entry.get("props") or [],
+        blocked=context["protection_active"] or card.get("grade") == "F" or "pass" in str(card.get("action") or "").lower(),
+    )
 
 
 def _batch_suggestion_serializer() -> Callable:
@@ -13727,17 +13761,21 @@ def _batch_suggestion_serializer() -> Callable:
         if "model_health" not in context:
             context["model_health"] = _model_health_payload()
             context["lineage_feed"] = ModelRehabilitationRepository.load_feed()
+            context["kelly"] = _recommendation_kelly_context()
         serialized = _serialize_suggestion(
             suggestion,
             model_health=context["model_health"],
             lineage_feed=context["lineage_feed"],
+            include_kelly=False,
         )
-        return _review_generator_suggestion(serialized, context["model_health"])
+        return _review_generator_suggestion(serialized, context["model_health"], stake_context=context["kelly"])
 
     return serialize
 
 
-def _review_generator_suggestion(serialized: dict, model_health: dict) -> dict:
+def _review_generator_suggestion(serialized: dict, model_health: dict, *, stake_context: dict | None = None) -> dict:
+    serialized["kelly_scenario"] = {"stake": None, "hypothetical": True,
+                                   "message": "Complete-card analysis is unavailable."}
     entry_data = serialized.get("entry") or {}
     props = entry_data.get("props") or []
     if not props:
@@ -13815,6 +13853,8 @@ def _review_generator_suggestion(serialized: dict, model_health: dict) -> dict:
     serialized["action"] = reviewed.get("model_action") if serialized["grade"] == "F" else (
         "Track on Paper" if not release["ok"] else reviewed.get("action")
     )
+    if stake_context is not None:
+        serialized["kelly_scenario"] = _suggestion_kelly(serialized, analysis["model_payout_analysis"], stake_context)
     return serialized
 
 

@@ -680,6 +680,12 @@ def entry_suggestions_payload(
             ]}
             if "pass" not in str(card.get("action") or "").lower():
                 card["action"] = "Track on Paper"
+            card["kelly_scenario"] = {
+                **(card.get("kelly_scenario") or {}),
+                "stake": None, "hypothetical": True,
+                "message": (card.get("kelly_scenario") or {}).get("message")
+                or "This card needs the sportsbook's adjusted payout before Kelly can be estimated.",
+            }
     if min_leg_confidence:
         serialized = [
             card for card in serialized

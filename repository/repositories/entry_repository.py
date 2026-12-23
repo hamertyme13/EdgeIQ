@@ -41,6 +41,32 @@ class EntryRepository:
     }
 
     @staticmethod
+    def paid_stake_between(start: datetime, end: datetime) -> float:
+        """Sum recorded paid wagers placed in a half-open time window."""
+        EntryRepository._ensure_schema()
+        with SessionLocal() as session:
+            return float(session.scalar(select(func.sum(EntryModel.wager)).where(
+                EntryModel.entry_mode == "real",
+                EntryModel.status.in_(("Pending", "Settled")),
+                EntryModel.placed_at >= start,
+                EntryModel.placed_at < end,
+                EntryModel.wager > 0,
+            )) or 0)
+
+    @staticmethod
+    def realized_paid_profit_between(start: datetime, end: datetime) -> float:
+        """Sum net paid profit by settlement time, not placement time."""
+        EntryRepository._ensure_schema()
+        with SessionLocal() as session:
+            return float(session.scalar(select(func.sum(EntryModel.profit)).where(
+                EntryModel.entry_mode == "real",
+                EntryModel.status == "Settled",
+                EntryModel.settled_at >= start,
+                EntryModel.settled_at < end,
+                EntryModel.wager > 0,
+            )) or 0)
+
+    @staticmethod
     def _ensure_schema() -> None:
         if EntryRepository._schema_ready:
             return
