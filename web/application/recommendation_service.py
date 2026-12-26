@@ -5,6 +5,7 @@ from collections.abc import Callable
 from copy import deepcopy
 
 from data.providers import pandascore, sleeper
+from services.recommendation_alignment import align_offers, shared_picks
 from utils.entity_normalization import canonical_matchup_key, canonical_person_key
 from utils.market_validation import is_supported_full_game_stat
 from utils.platforms import canonical_platform, maximum_entry_legs
@@ -455,6 +456,7 @@ def entry_suggestions_payload(
     line_mode: str = "standard",
     min_leg_confidence: float = 0,
     stat: str = "",
+    displayed_briefing: dict | None = None,
 ) -> dict:
     started = time.perf_counter()
     sport_filter = _sport_filter(sport)
@@ -527,10 +529,13 @@ def entry_suggestions_payload(
         }
     briefing = cached_briefing(entry_platform, sport_filter)
     raw_props = _briefing_generator_props(briefing, entry_platform, sport_filter)
+    picks = shared_picks(briefing)
     if not raw_props and sport_filter:
-        raw_props = _briefing_generator_props(
-            cached_briefing(entry_platform, None), entry_platform, sport_filter,
-        )
+        fallback = cached_briefing(entry_platform, None)
+        raw_props = _briefing_generator_props(fallback, entry_platform, sport_filter)
+        picks = shared_picks(fallback)
+    if displayed_briefing:
+        picks.update(shared_picks(displayed_briefing))
     if selected_game_keys:
         raw_props = [prop for prop in raw_props if _generator_game_key(prop) in selected_game_keys]
     raw_props = filter_offers(raw_props)
@@ -550,6 +555,7 @@ def entry_suggestions_payload(
         if line_mode != "standard" or selected_game_keys or wider_board:
             raw_props = live_props
             source = "live_provider_board"
+    raw_props = align_offers(raw_props, picks, direction_filter)
     cache_key = (
         entry_platform, sport_filter or "ALL", int(leg_count), direction_filter, line_mode, min_leg_confidence, selected_stat, tuple(sorted(selected_game_keys)),
         tuple(sorted(avoid_prop_keys or set())), id(suggest),
@@ -557,7 +563,8 @@ def entry_suggestions_payload(
             (str(prop.get("platform") or ""), str(prop.get("player") or ""), str(prop.get("stat") or ""),
              float(prop.get("line") or 0.0), str(prop.get("direction") or ""),
              str(prop.get("offer_snapshot_id") or ""), str(prop.get("_generator_pool_source") or ""),
-             _generator_offer_id(prop), bool(prop.get("adjusted_odds")))
+             _generator_offer_id(prop), bool(prop.get("adjusted_odds")),
+             str(prop.get("recommendation_snapshot_id") or ""), prop.get("projection"), prop.get("confidence"))
             for prop in raw_props[:150]
         ),
     )
@@ -572,7 +579,10 @@ def entry_suggestions_payload(
         return payload
     platform_pairs = props_by_platform(entry_platform, raw_props)
     if not platform_pairs and source == "daily_briefing_snapshot":
-        raw_props = live_props if live_props is not None else filter_offers(fetch_props(entry_platform, sport_filter))
+        raw_props = align_offers(
+            live_props if live_props is not None else filter_offers(fetch_props(entry_platform, sport_filter)),
+            picks, direction_filter,
+        )
         if selected_game_keys:
             raw_props = [prop for prop in raw_props if _generator_game_key(prop) in selected_game_keys]
         platform_pairs = props_by_platform(entry_platform, raw_props)
@@ -657,6 +667,7 @@ def entry_suggestions_payload(
             live_props = filter_offers(fetch_props(entry_platform, sport_filter))
             if selected_game_keys:
                 live_props = [prop for prop in live_props if _generator_game_key(prop) in selected_game_keys]
+        live_props = align_offers(live_props, picks, direction_filter)
         live_pairs = props_by_platform(entry_platform, live_props)
         if _distinct_player_count(live_props) >= _distinct_player_count(raw_props) and live_pairs:
             raw_props = live_props
@@ -673,6 +684,14 @@ def entry_suggestions_payload(
         if entry_platform == "PrizePicks" and line_mode == "standard" and prop.get("adjusted_odds")
     } - {""}
     for card in serialized:
+        if any(leg.get("preferred_direction") and leg["preferred_direction"] != leg.get("direction")
+               for leg in card.get("entry", {}).get("props", [])):
+            release = card.get("release_status") or {}
+            card["release_status"] = {**release, "ok": False, "blocks": [
+                *release.get("blocks", []), "Requested side differs from EdgeIQ's preferred pick.",
+            ]}
+            if "pass" not in str(card.get("action")).lower():
+                card["action"] = "Track on Paper"
         if any(_generator_offer_id(leg) in adjusted_price_ids for leg in card.get("entry", {}).get("props", [])):
             release = card.get("release_status") or {}
             card["release_status"] = {**release, "ok": False, "blocks": [
@@ -795,7 +814,9 @@ def _generate_entry_suggestions(
             else:
                 remaining.append(prop)
         bounded_props = (first_per_player + remaining)[:limit]
-        options: dict = {"direction_filter": direction_filter} if direction_filter != "Both" else {}
+        options: dict = {"preferred_only": True}
+        if direction_filter != "Both":
+            options["direction_filter"] = direction_filter
         if line_mode != "standard":
             options["line_mode"] = line_mode
         if min_leg_confidence:

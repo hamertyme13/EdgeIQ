@@ -100,3 +100,4 @@ class Prop:
     forecast_paid_eligible: bool = False
 
     adjusted_odds: bool = False
+    preferred_direction: str = ""

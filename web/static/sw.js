@@ -1,4 +1,4 @@
-const CACHE_NAME = "edgeiq-shell-20261223-lockdown-kelly";
+const CACHE_NAME = "edgeiq-shell-20261225-shared-picks";
 const SHELL_ASSETS = [
   "/",
   "/static/index.html",

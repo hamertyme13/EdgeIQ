@@ -196,6 +196,52 @@ function handleLoadError(error) {
   console.error(error);
 }
 
+const comparisonLog = new Map();
+
+function recordComparison(screen, props) {
+  const output = $("recommendation-comparison-rows");
+  if (!output) return;
+  for (const prop of props || []) {
+    const offer = prop.provider_offer_id || prop.projection_id || prop.offer_id;
+    const event = prop.provider_event_id || prop.provider_game_id || prop.game_id || prop.event_id;
+    const start = Date.parse(prop.game_time || prop.game_start || prop.scheduled_start);
+    if (!offer || !event || !prop.platform || !prop.player || !prop.stat || !Number.isFinite(start)
+        || prop.line == null || !Number.isFinite(Number(prop.line))) continue;
+    const key = JSON.stringify([prop.platform.toLowerCase(), String(offer), String(event),
+      prop.player.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim(),
+      String(prop.sport || prop.league).toUpperCase(), uploadedStatKey(prop.stat), start,
+      Number(prop.line), (prop.line_offer_type || prop.offer_type || "standard").toLowerCase()]);
+    const record = comparisonLog.get(key) || {label: `${prop.player} · ${prop.stat} ${prop.line} · ${prop.platform} · ${prop.game || ""}`, views: {}};
+    const confidence = screen === "Today" ? window.EdgeIQRecommendationCard?.primaryConfidence(prop) : prop.confidence;
+    record.views[screen] = {
+      direction: prop.direction, projection: prop.projection, confidence,
+      snapshot: prop.recommendation_snapshot_id || "", time: new Date().toLocaleTimeString(),
+    };
+    comparisonLog.delete(key);
+    comparisonLog.set(key, record);
+    if (comparisonLog.size > 60) comparisonLog.delete(comparisonLog.keys().next().value);
+  }
+  if (!comparisonLog.size) return;
+  output.replaceChildren(...[...comparisonLog.values()].reverse().map(({label, views}) => {
+    const block = document.createElement("div");
+    const heading = document.createElement("strong");
+    const values = Object.values(views);
+    const different = values.some(v => v.direction !== values[0].direction || v.projection !== values[0].projection
+      || confidenceLabel(v.confidence) !== confidenceLabel(values[0].confidence));
+    const changed = values.some(v => v.snapshot !== values[0].snapshot);
+    const status = values.length < 2 ? "One screen" : different ? "Different readings"
+      : changed ? "Different snapshots" : "Match";
+    heading.textContent = `${label} · ${status}`;
+    block.append(heading);
+    for (const [name, value] of Object.entries(views)) {
+      const detail = document.createElement("div");
+      detail.textContent = `${name} · ${value.direction} · Projection ${value.projection ?? "unavailable"} · ${confidenceLabel(value.confidence)} · ${value.time} · ${value.snapshot ? "Snapshot " + value.snapshot.slice(-8) : "No snapshot"}`;
+      block.append(detail);
+    }
+    return block;
+  }));
+}
+
 function propPickText(prop) {
   const direction = prop.direction || "Over";
   const offerType = String(prop.line_offer_type || "").toLowerCase();
@@ -1657,6 +1703,9 @@ function renderRecoveryProgress(protection) {
 }
 
 function renderDailyBriefing(data) {
+  recordComparison("Today", (data.top_opportunities || []).map(prop => ({
+    ...prop, recommendation_snapshot_id: prop.recommendation_snapshot_id || data.recommendation_snapshot_id,
+  })));
   marketState.opportunitySelections.clear();
   const changeOutput = $("slate-change-output");
   if (changeOutput) changeOutput.innerHTML = window.EdgeIQSlateChanges?.render(data.slate_changes) || "Change details are unavailable. Refresh Today to try again.";
@@ -4473,6 +4522,7 @@ function entryPropFromFeed(prop) {
     projection: prop.projection ?? null,
     confidence: prop.confidence ?? null,
     direction: prop.direction || "Over",
+    preferred_direction: prop.preferred_direction || "",
     allowed_directions: allowedDirections,
     platform: prop.platform || $("entry-platform").value,
     game: prop.game || "",
@@ -5330,6 +5380,7 @@ async function analyzeEntry() {
   }
   if (!isCurrent()) return;
   renderEntryPropsFromAnalyzed(data.entry.props, false, true);
+  recordComparison("Entry Builder", state.entryProps);
   entryReviewState.lastAnalysis = data;
   trackProductEvent("entry_analyzed", "entry", state.recommendationSnapshotId || "manual", { legs: state.entryProps.length, platform: payload.platform, mode: payload.entry_mode });
   renderAnalysis(data);
@@ -5551,6 +5602,7 @@ function renderEntryPropsFromAnalyzed(props, invalidateReview = true, preserveOf
     } : prop,
   ));
   syncEntryPlatformFromProps();
+  if (!preserveOffer) recordComparison("Draft", state.entryProps);
   renderEntryProps();
 }
 
@@ -5747,7 +5799,9 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
     ($(`${controlPrefix}-min-confidence`)?.value || "0") === minConfidence;
   const recentPropKeys = marketState.generatorRecentProps[historyKey] || [];
   list.innerHTML = `<div class="suggestion">Building ${escapeHtml(platform)} ${legCount}-leg entries...</div>`;
-  const avoidQuery = recentPropKeys.length ? `&avoid=${encodeURIComponent(recentPropKeys.join(","))}` : "";
+  const briefingId = state.dailyBriefing?.recommendation_snapshot_id;
+  const avoidQuery = (recentPropKeys.length ? `&avoid=${encodeURIComponent(recentPropKeys.join(","))}` : "")
+    + (briefingId ? `&briefing_id=${encodeURIComponent(briefingId)}` : "");
   let data;
   try {
     data = await api(`/api/entries/suggestions?sport=${encodeURIComponent(sport)}&platform=${encodeURIComponent(platform)}&leg_count=${legCount}&direction=${encodeURIComponent(direction)}&line_mode=${encodeURIComponent(lineMode)}&min_leg_confidence=${encodeURIComponent(minConfidence)}&stat=${encodeURIComponent(stat)}&game_key=${encodeURIComponent(gameKey)}${avoidQuery}`, { timeoutMs: 30000 });
@@ -5758,6 +5812,7 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
     return;
   }
   if (!filtersAreCurrent()) return;
+  recordComparison("Best Entries", (data.suggestions || []).flatMap(card => card.entry?.props || []));
   const generatedPropKeys = [...new Set(
     (data.suggestions || []).flatMap((suggestion) => suggestion.diversification?.prop_keys || []),
   )];
@@ -5788,7 +5843,12 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
         <span class="subtle">${escapeHtml(suggestion.risk_tier || "Standard")} · ${suggestion.review_status === "complete" ? `Reviewed score ${escapeHtml(suggestion.score)} · Full-card probability ${escapeHtml(Number(suggestion.card_probability || 0).toFixed(1))}%` : `Ranking score ${escapeHtml(suggestion.score)}`}</span>
       </div>
       ${suggestionMetaRow(suggestion)}
-      <p>${propPickList(suggestion.entry.props)}</p>
+      <p>${suggestion.entry.props.map(prop => {
+        const discounted = prop.platform === "PrizePicks" && (prop.is_discounted_line || prop.line_offer_type === "goblin");
+        return propPickText(prop) + (discounted ? "" : ` <small class="subtle">${escapeHtml(confidenceLabel(prop.confidence))}</small>`);
+      }).join(", ")}</p>
+      ${suggestion.entry.props.filter(prop => prop.preferred_direction && prop.preferred_direction !== prop.direction)
+        .map(prop => `<p class="warning">${escapeHtml(prop.player)}: requested ${escapeHtml(prop.direction)}. EdgeIQ prefers ${escapeHtml(prop.preferred_direction)}.</p>`).join("")}
       ${suggestion.entry.props.some((prop) => prop.settlement_path_supported !== undefined)
         ? `<p class="subtle">${suggestion.entry.props.filter((prop) => prop.settlement_path_supported).length}/${suggestion.leg_count} legs have a supported final-stat path. This does not confirm live offers or guarantee settlement.</p>`
         : ""}

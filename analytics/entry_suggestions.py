@@ -59,6 +59,7 @@ def suggest_entries(
     line_mode: str = "standard",
     min_leg_confidence: float = 0.0,
     qualifying_players: set[str] | None = None,
+    preferred_only: bool = False,
 ) -> list[SuggestedEntry]:
     if leg_count < 2:
         raise ValueError("Suggested entries need at least two legs.")
@@ -116,6 +117,12 @@ def suggest_entries(
         for rows in converted:
             candidates.extend(rows)
 
+    if preferred_only:
+        candidates = [
+            prop for prop in candidates
+            if prop.direction in (prop.allowed_directions or [])
+            and (direction_filter != "Both" or not prop.preferred_direction or prop.direction == prop.preferred_direction)
+        ]
     if direction_filter in {"Over", "Under"}:
         candidates = [prop for prop in candidates if prop.direction == direction_filter]
     if line_mode in {"mixed", "demon"}:
@@ -141,7 +148,9 @@ def suggest_entries(
     if apply_feedback:
         feedback_entries = settled_feedback_entries()
         for prop in (*locked, *candidates):
-            adjustment = feedback_adjustment(prop.confidence, prop, feedback_entries)
+            adjustment = 0.0 if (prop.forecast_snapshot or {}).get("shared_pick") else feedback_adjustment(
+                prop.confidence, prop, feedback_entries,
+            )
             adjusted_candidates[id(prop)] = replace(
                 prop,
                 confidence_adjustment=adjustment,
@@ -420,6 +429,7 @@ def _props_from_feed(raw: dict, platform: Platform, forecast_cache: dict[tuple, 
         canonical_person_key(raw.get("player")), str(raw.get("league") or "").upper(),
         str(raw.get("stat") or "").lower(), forecast_line, forecast_direction,
         str(raw.get("game") or ""), str(raw.get("team") or ""),
+        str(raw.get("game_time") or ""), provider_event_key(raw), str(raw.get("provider_offer_id") or raw.get("projection_id") or ""),
     )
     forecast = cache.get(forecast_key)
     if forecast is None:
@@ -483,6 +493,14 @@ def _prop_from_side(raw: dict, platform: Platform, line: float, trending_count: 
         if direction != raw.get("forecast_direction"):
             confidence = 100.0 - confidence
     forecast_snapshot = raw.get("forecast_snapshot") or {}
+    if raw.get("_shared_pick"):
+        confidence = float(raw["confidence"])
+        forecast_snapshot = {**forecast_snapshot, "shared_pick": True}
+    preferred = raw.get("preferred_direction") or ("Under" if projection < line else "Over")
+    if _is_demon_offer(raw) or raw.get("allowed_directions") == ["Over"]:
+        preferred = "Over"
+    elif raw.get("allowed_directions") == ["Under"]:
+        preferred = "Under"
     return Prop(
         player=Player(
             name=raw.get("player", "Player"),
@@ -495,6 +513,7 @@ def _prop_from_side(raw: dict, platform: Platform, line: float, trending_count: 
         edge=edge,
         confidence=confidence,
         direction=direction,
+        preferred_direction=preferred,
         platform=platform,
         game=raw.get("game", ""),
         game_time=raw.get("game_time", ""),
@@ -526,6 +545,7 @@ def _prop_from_side(raw: dict, platform: Platform, line: float, trending_count: 
         allowed_directions=raw.get("allowed_directions", ["Over", "Under"]),
         decision_receipt=raw.get("decision_receipt") if isinstance(raw.get("decision_receipt"), dict) else None,
         offer_snapshot_id=str(raw.get("offer_snapshot_id") or ""),
+        recommendation_snapshot_id=str(raw.get("recommendation_snapshot_id") or ""),
         provider_offer_verified=bool(raw.get("projection_id") or raw.get("provider_projection_id")),
         model_version=str(forecast_snapshot.get("model_version") or ""),
         feature_as_of=str(forecast_snapshot.get("feature_as_of") or ""),

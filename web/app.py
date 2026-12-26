@@ -113,6 +113,7 @@ from services.final_stats_archive import archive_final_stats
 from services.game_history_collection import collect_nba_team_history
 from services.game_intelligence import prediction_for_matchup, settle_recent_predictions
 from services.offer_snapshot import provider_event_key
+from services.recommendation_alignment import align_review, shared_picks
 from services.ollama_client import (
     ollama_chat,
     ollama_model,
@@ -10966,6 +10967,19 @@ def _entry_from_payload(payload: EntryPayload, *, hydrate_provider: bool = True)
                 lambda prop: _prop_from_payload(prop, payload.platform, hydrate_provider=hydrate_provider),
                 payload.props,
             ))
+    snapshots = {}
+    for submitted, prop in zip(payload.props, props, strict=True):
+        # Only the server can attest that the submitted pick still matches Today.
+        if prop.forecast_snapshot:
+            prop.forecast_snapshot.pop("shared_pick", None)
+        snapshot_id = submitted.recommendation_snapshot_id
+        if not snapshot_id or not submitted.provider_offer_id or not submitted.provider_event_id:
+            continue
+        if snapshot_id not in snapshots:
+            feed = ModelRehabilitationRepository.get_snapshot(snapshot_id) or {}
+            briefing = feed.get("daily_briefing") or {}
+            snapshots[snapshot_id] = shared_picks(briefing) if briefing.get("recommendation_snapshot_id") == snapshot_id else {}
+        align_review(prop, submitted.model_dump(), snapshots[snapshot_id])
     return Entry(
         platform=_entry_platform_from_text(payload.platform),
         props=props,
@@ -12156,7 +12170,9 @@ def _entry_correction_plan(entry: Entry, payload: EntryPayload | None = None) ->
 def _prop_correction(prop: Prop, index: int) -> dict:
     current_direction = _normalize_direction(prop.direction)
     raw_edge = float(prop.projection) - float(prop.line)
-    model_direction = "Under" if raw_edge < 0 else "Over"
+    model_direction = prop.preferred_direction or ("Under" if raw_edge < 0 else "Over")
+    if prop.is_premium_line or prop.line_offer_type.lower() == "demon":
+        model_direction = "Over"
     edge_size = abs(raw_edge)
     quality = _prop_data_quality(prop)
     serialized = _serialize_prop(prop)
@@ -13643,6 +13659,7 @@ def _serialize_prop(prop: Prop) -> dict:
         "line_offer_type": prop.line_offer_type,
         "adjusted_line": prop.adjusted_line,
         "adjusted_odds": prop.adjusted_odds,
+        "preferred_direction": prop.preferred_direction,
         "is_discounted_line": prop.is_discounted_line,
         "is_premium_line": prop.is_premium_line,
         "line_discount": prop.line_discount,
@@ -13724,9 +13741,13 @@ def _serialize_suggestion(
         )
         serialized["kelly_scenario"] = _suggestion_kelly(serialized, payout, stake_context)
     _stamp_current_recommendation_lineage(serialized, groups=("props",), feed=lineage_feed)
+    leg_snapshots = {prop["recommendation_snapshot_id"] for prop in entry["props"] if prop.get("recommendation_snapshot_id")}
+    if len(leg_snapshots) == 1 and all(prop.get("recommendation_snapshot_id") for prop in entry["props"]):
+        serialized["recommendation_snapshot_id"] = next(iter(leg_snapshots))
+        serialized["model_version"] = entry["props"][0].get("model_version") or serialized.get("model_version")
     entry["recommendation_snapshot_id"] = serialized.get("recommendation_snapshot_id", "")
     for prop in entry["props"]:
-        prop["recommendation_snapshot_id"] = serialized.get("recommendation_snapshot_id", "")
+        prop["recommendation_snapshot_id"] = prop.get("recommendation_snapshot_id") or serialized.get("recommendation_snapshot_id", "")
     return serialized
 
 
@@ -13831,7 +13852,7 @@ def _review_generator_suggestion(serialized: dict, model_health: dict, *, stake_
     snapshot_id = str(serialized.get("recommendation_snapshot_id") or "")
     for prop in props:
         prop["leg_recommendation_snapshot_id"] = ""
-    if snapshot_id and linked:
+    if snapshot_id and linked and all((prop.get("recommendation_snapshot_id") or snapshot_id) == snapshot_id for prop in props):
         try:
             LegRecommendationSnapshotRepository.capture(
                 props, feed_snapshot_id=snapshot_id,
@@ -14500,7 +14521,7 @@ configure_recommendation_router(
         auto_paper=lambda payload: _auto_paper_calibration(payload),
         start_auto_paper=lambda payload: _start_auto_paper_calibration_job(payload),
         paper_calibration_status=lambda: _paper_calibration_status_payload(),
-        entry_suggestions=lambda sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode, min_leg_confidence, stat: build_entry_suggestions_payload(
+        entry_suggestions=lambda sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode, min_leg_confidence, stat, briefing_id="": build_entry_suggestions_payload(
             sport,
             platform,
             leg_count,
@@ -14530,6 +14551,7 @@ configure_recommendation_router(
             direction_filter=direction,
             game_key=game_key,
             prefer_broad_pool=True,
+            displayed_briefing=(ModelRehabilitationRepository.get_snapshot(briefing_id) or {}).get("daily_briefing") if briefing_id else None,
             line_mode=line_mode,
             min_leg_confidence=min_leg_confidence,
             stat=stat,

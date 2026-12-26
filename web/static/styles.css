@@ -7809,3 +7809,10 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .prop-evidence::backdrop { background: rgb(0 0 0 / 55%); }
 .prop-evidence > form { display: flex; justify-content: flex-end; }
 .prop-evidence .research-bar-row { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; }
+#recommendation-comparison-rows {
+  display: grid;
+  gap: 12px;
+  max-height: 24rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
