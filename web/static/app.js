@@ -181,8 +181,8 @@ async function placeEntryFromButton(button) {
       control.textContent = labels.get(control);
     });
     syncEntryActionLabels();
-    $("place-entry").disabled = !entryReviewState.lastEntryPayload;
-    $("mobile-place-entry").disabled = state.entryProps.length < 2 || !entryReviewState.lastEntryPayload;
+    $("place-entry").disabled = !entryReviewState.lastEntryPayload || Boolean(entryReviewState.identityConflict);
+    $("mobile-place-entry").disabled = state.entryProps.length < 2 || $("place-entry").disabled;
     if (!placed) window.setTimeout(() => button?.classList.remove("circuit-shimmer"), 160);
   }
 }
@@ -650,6 +650,63 @@ function updateEntryStatSuggestions() {
   }
 }
 
+function checkLegIdentity(leg, offers) {
+  const key = value => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const aliases = { PHO: "PHX", GSV: "GS", GSW: "GS", JAC: "JAX", LAS: "LA", LVA: "LA", NYL: "NY" };
+  const team = value => {
+    const code = key(value);
+    return leg.sport === "NFL" && code === "LA" ? "LAR" : aliases[code] || code;
+  };
+  const matchup = value => String(value || "").split(/@|\/|\s+(?:vs\.?|at|-)\s+/i).map(team).sort().join("@");
+  const unknown = "Not verified. Check the player, team and game in the sportsbook.";
+  const conflict = message => ({message, conflict: true});
+  const names = offers.filter(o => key(o.player) === key(leg.player));
+  if (!names.length) return {message: unknown};
+  const id = o => String(o.provider_player_id || o.player_id || "");
+  const matches = names.filter(o => !leg.provider_player_id || !id(o) || id(o) === String(leg.provider_player_id));
+  if (!matches.length) return conflict("Player ID differs from the posted player. Select the player again.");
+  if (new Set(matches.map(id).filter(Boolean)).size > 1) return {message: "Multiple players match this name. Select a posted offer."};
+  const teams = matches.filter(o => o.team && o.game);
+  const sameTeam = teams.filter(o => team(o.team) === team(leg.team));
+  const games = sameTeam.filter(o => matchup(o.game) === matchup(leg.game));
+  const expected = rows => [...new Set(rows.map(o => `${o.team} · ${o.game}`))].slice(0, 3).join("; ");
+  if (!teams.length) return {message: unknown};
+  if (!leg.team || !leg.game) return {message: `Missing team or game. Posted: ${expected(teams)}`};
+  if (!sameTeam.length) return conflict(`Team mismatch: entered ${leg.team}. Posted: ${expected(teams)}`);
+  if (!games.length) return conflict(`Game mismatch: entered ${leg.game}. Posted: ${expected(sameTeam)}`);
+  const timed = games.filter(o => Number.isFinite(Date.parse(o.game_time)));
+  if (!timed.length || !Number.isFinite(Date.parse(leg.game_time))) return {message: "Team and matchup match. Start time not verified."};
+  const exact = timed.filter(o => Math.abs(Date.parse(o.game_time) - Date.parse(leg.game_time)) < 60000);
+  if (!exact.length) return conflict(`Start time mismatch. Posted: ${timed.map(o => formatDateTime(o.game_time)).join("; ")}`);
+  if (leg.provider_event_id && exact.every(o => o.provider_event_id && String(o.provider_event_id) !== String(leg.provider_event_id))) {
+    return conflict("Game ID differs from the posted game. Select the offer again.");
+  }
+  return {message: `Matched · ${leg.team} · ${leg.game}`, matched: true};
+}
+
+let identityReview = null;
+function reviewEntryIdentity(platform, props, refresh = false) {
+  const signature = JSON.stringify([platform, props.map(p => [p.sport,p.player,p.provider_player_id,p.team,p.game,p.game_time,p.provider_event_id])]);
+  if (!refresh && identityReview?.signature === signature) return identityReview.promise;
+  const review = identityReview = {signature, results: null};
+  const requests = new Map();
+  review.promise = Promise.all(props.map(async leg => {
+    const query = new URLSearchParams({sport: leg.sport, platform, player: leg.player});
+    if (!requests.has(String(query))) requests.set(String(query), api(`/api/entries/builder-offers?${query}`, {timeoutMs: 10000}));
+    try {
+      const data = await requests.get(String(query));
+      return checkLegIdentity(leg, data.offers || []);
+    } catch {
+      return {message: "Provider check unavailable. Confirm the player, team and game manually."};
+    }
+  })).then(results => {
+    review.results = results;
+    if (identityReview === review) renderEntryReviewOverview();
+    return results;
+  });
+  return review.promise;
+}
+
 function renderEntryReviewOverview() {
   const overview = $("entry-review-overview");
   const step = $("prop-form")?.dataset?.activeStep;
@@ -670,6 +727,23 @@ function renderEntryReviewOverview() {
     <p>${verified}/${state.entryProps.length} legs have provider-backed, end-to-end evidence.</p>
     <p class="subtle">Confirm every line and the displayed payout in the sportsbook before tracking a paid entry.</p>`;
   const ready = Boolean(entryReviewState.lastEntryPayload);
+  if (step === "review" && state.entryProps.some(prop => prop.player && prop.sport)) {
+    reviewEntryIdentity(platform, state.entryProps);
+    const checks = identityReview.results;
+    const panel = document.createElement("details");
+    panel.style.overflowWrap = "anywhere";
+    panel.open = !checks || checks.some(c => !c.matched);
+    const summary = document.createElement("summary");
+    summary.textContent = checks ? `Player & game check · ${checks.filter(c => c.matched).length}/${checks.length} matched · ${checks.filter(c => c.conflict).length} conflicts` : "Checking players and games…";
+    panel.append(summary);
+    checks?.forEach((check, i) => {
+      const row = document.createElement("p");
+      row.textContent = `${state.entryProps[i].player}: ${check.message}`;
+      if (check.conflict) row.style.color = "#ff9a9a";
+      panel.append(row);
+    });
+    overview.append(panel);
+  }
   $("analyze-entry").hidden = step !== "review" || ready;
   $("place-entry").hidden = step !== "review" || !ready;
 }
@@ -3706,7 +3780,7 @@ function syncMobileSlip() {
       <small>${prop.line} · ${prop.projection == null ? "Auto" : prop.projection}</small>
     </div>
   `).join("") || `<p class="subtle">Load a recommendation or add props from the board.</p>`;
-  $("mobile-place-entry").disabled = count < 2 || entryReviewState.placementInFlight || !entryReviewState.lastEntryPayload;
+  $("mobile-place-entry").disabled = count < 2 || entryReviewState.placementInFlight || !entryReviewState.lastEntryPayload || Boolean(entryReviewState.identityConflict);
   syncEntryActionLabels();
   if ($("entry-wager").value && !$("mobile-slip-wager").value) $("mobile-slip-wager").value = $("entry-wager").value;
   if ($("entry-multiplier").value && !$("mobile-slip-multiplier").value) $("mobile-slip-multiplier").value = $("entry-multiplier").value;
@@ -5221,6 +5295,11 @@ async function analyzeEntry() {
     return;
   }
   if (!isCurrent()) return;
+  const checks = await reviewEntryIdentity(payload.platform, payload.props, true);
+  if (!isCurrent()) return;
+  const conflictIndex = checks.findIndex(check => check.conflict);
+  entryReviewState.identityConflict = conflictIndex < 0 ? "" :
+    `${payload.props[conflictIndex].player}: ${checks[conflictIndex].message} Edit this prop and analyze again before saving.`;
   renderEntryPropsFromAnalyzed(data.entry.props, false, true);
   entryReviewState.lastAnalysis = data;
   trackProductEvent("entry_analyzed", "entry", state.recommendationSnapshotId || "manual", { legs: state.entryProps.length, platform: payload.platform, mode: payload.entry_mode });
@@ -5230,12 +5309,13 @@ async function analyzeEntry() {
   $("ai-review-entry").disabled = false;
   const isPaper = payload.entry_mode === "paper";
   $("prepare-handoff").disabled = !isPaper && !data.release_verdict?.paid_allowed;
-  $("place-entry").disabled = false;
-  $("entry-status").textContent = isPaper
+  $("place-entry").disabled = Boolean(entryReviewState.identityConflict);
+  $("mobile-place-entry").disabled = $("place-entry").disabled;
+  $("entry-status").textContent = entryReviewState.identityConflict || (isPaper
     ? "Entry analyzed. Save it as a paper entry when ready."
     : data.release_verdict?.paid_allowed
       ? "Paid-entry checks passed. Review before placing."
-      : `${data.release_verdict?.verdict || "Not recommended"}: ${data.release_verdict?.reasons?.[0] || "Release checks did not pass."} You can still press Track Paid Entry after submitting in the sportsbook and reviewing the warning.`;
+      : `${data.release_verdict?.verdict || "Not recommended"}: ${data.release_verdict?.reasons?.[0] || "Release checks did not pass."} You can still press Track Paid Entry after submitting in the sportsbook and reviewing the warning.`);
   syncEntryActionLabels();
 }
 
@@ -5500,7 +5580,7 @@ function chooseEntrySaveMode(reasons, paidAllowed = true) {
 }
 
 async function placeEntry(triggerButton = $("place-entry")) {
-  if (!entryReviewState.lastEntryPayload) return false;
+  if (!entryReviewState.lastEntryPayload || entryReviewState.identityConflict) return false;
   const reviewedPayload = entryReviewState.lastEntryPayload;
   const reviewRevision = entryReviewState.analysisRequestId;
   const reviewIsCurrent = () => entryReviewState.lastEntryPayload === reviewedPayload
@@ -5526,6 +5606,16 @@ async function placeEntry(triggerButton = $("place-entry")) {
     return false;
   }
   let isPaper = payload.entry_mode === "paper";
+  const checks = await reviewEntryIdentity(payload.platform, payload.props, true);
+  if (!reviewIsCurrent()) return false;
+  const conflictIndex = checks.findIndex(check => check.conflict);
+  if (conflictIndex >= 0) {
+    entryReviewState.identityConflict = `${payload.props[conflictIndex].player}: ${checks[conflictIndex].message} Edit this prop and analyze again before saving.`;
+    $("entry-status").textContent = entryReviewState.identityConflict;
+    $("place-entry").disabled = $("mobile-place-entry").disabled = true;
+    finishCircuitFeedback(triggerButton, "warning");
+    return false;
+  }
   let placementCheck = { ok: true, blocks: [], warnings: [] };
   if (!isPaper) {
     try {
