@@ -119,6 +119,7 @@ global.money = value => `$${value}`;
 global.renderEntryProps = global.loadPending = global.loadDashboard = global.loadCommandCenter = () => {};
 global.confirm = () => true;
 $('entry-mode').value='real'; $('entry-wager').value='10'; $('entry-multiplier').value='3';
+global.reviewEntryIdentity = async () => [];
 eval(source.slice(source.indexOf('async function placeEntry('), source.indexOf('async function loadProviderSuggestions(')));
 (async () => {
   let finishCheck;
@@ -127,6 +128,7 @@ eval(source.slice(source.indexOf('async function placeEntry('), source.indexOf('
     ? new Promise(resolve => finishCheck=resolve)
     : (saves++, Promise.resolve({id:1,settlement_tracking:'verified'}));
   const first=placeEntry(button);
+  await Promise.resolve();
   entryReviewState.lastEntryPayload=null;
   entryReviewState.analysisRequestId++;
   state.entryProps=[{player:'B'}];
@@ -181,6 +183,7 @@ global.api = path => path.endsWith('placement-check')
   ? Promise.resolve({ok:false, blocks:['Weak card'], warnings:[], tracking_override_allowed:true})
   : (saves++, Promise.resolve({id:1}));
 $('entry-mode').value='real'; $('entry-wager').value='10'; $('entry-multiplier').value='3';
+global.reviewEntryIdentity = async () => [];
 eval(source.slice(source.indexOf('async function placeEntry('), source.indexOf('async function loadProviderSuggestions(')));
 (async () => {
   assert.equal(await placeEntry({textContent:'Track Paid Entry'}), false);
