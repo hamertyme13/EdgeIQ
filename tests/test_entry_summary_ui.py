@@ -20,7 +20,8 @@ const data = {
 };
 const render = () => window.EdgeIQEntrySummary.render(data, String);
 const html = render();
-for (const text of ['22.0%', '20.0%', '2.0 percentage points', '4.55×', 'Unverified payout', '(0.30)', '(-0.20)', 'A-B (2 legs)']) assert.ok(html.includes(text),text);
+for (const text of ['22.0%', '20.0%', '2.0 percentage points', '4.55×', 'Unverified payout', '(0.30)', '(-0.20)', 'Game A-B appears on 2 legs.']) assert.ok(html.includes(text),text);
+assert.ok(!html.includes('<li>'));
 assert.ok(!html.includes('80.0%'));
 assert.ok(!html.includes('5× ·'));
 data.platform_value={payout_verified:true, authoritative_platform:'Underdog', authoritative_economics:data.payout_analysis};

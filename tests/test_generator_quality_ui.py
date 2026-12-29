@@ -5,6 +5,31 @@ from pathlib import Path
 import pytest
 
 
+def test_line_feedback_shows_each_leg_including_zero_and_shared():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required")
+    script = r"""
+const assert = require('node:assert/strict');
+const source = require('fs').readFileSync('web/static/app.js', 'utf8');
+global.escapeHtml = value => String(value).replaceAll('<', '&lt;');
+eval(source.slice(source.indexOf('function confidenceMoveNotes('),source.indexOf('function skeletonCards(')));
+global.confidenceMovementText = () => '';
+const props = [2.5,-5,0,1,-1,0].map((adjustment,i) => ({
+  player:'Player '+i, stat:'Points', line:10.5, forecast_snapshot:{line_feedback:{
+    before:60, after:60+adjustment, adjustment, shared:i===5,
+    line_type:['standard','discounted','premium'][i%3]
+  }}
+}));
+const notes = confidenceMoveNotes(props);
+assert.match(notes,/raised confidence.*from 60.00% to 62.50%, a change of 2.50 percentage points/);
+assert.match(notes,/lowered confidence.*from 60.00% to 55.00%, a change of 5.00 percentage points/);
+assert.match(notes,/unchanged at 60.00%/);
+assert.match(notes,/from Today without adjusting it again/);
+"""
+    subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
 def test_pass_card_loads_to_paper_and_is_not_presented_as_cleared():
     node = shutil.which("node")
     if not node:

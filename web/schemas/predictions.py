@@ -25,6 +25,7 @@ class ProjectionAssistPayload(BaseModel):
 
 
 class ParlayChatPayload(BaseModel):
+    try_balanced: bool = False
     message: str = "you need a parlay?"
     platform: str = "PrizePicks"
     sport: str = "All Sports"

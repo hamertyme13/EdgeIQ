@@ -29,8 +29,9 @@
     const exposure = [["Player", "player"], ["Team", "team"], ["Game", "game"], ["Stat", "stat"], ["Direction", "direction"]].map(([label, key]) => {
       const counts = new Map();
       props.forEach((prop) => { const value = String(prop[key] || "Unknown"); counts.set(value, (counts.get(value) || 0) + 1); });
-      return `<li><strong>${label}:</strong> ${[...counts].map(([value, count]) => `${escape(value)} (${count} legs)`).join(", ") || "Unavailable"}</li>`;
-    }).join("");
+      return [...counts].filter(([value, count]) => count > 1 && value !== "Unknown")
+        .map(([value, count]) => `${label} ${escape(value)} appears on ${count} legs.`).join(" ");
+    }).filter(Boolean).join(" ");
     const pairs = [];
     props.forEach((left, i) => props.slice(i + 1).forEach((right, offset) => {
       const value = model.correlation_matrix?.[i]?.[i + offset + 1];
@@ -49,10 +50,10 @@
       <div><dt>Estimated expected value</dt><dd>${payout ? percent(payout.expected_value) : "Unverified payout"}</dd></div></dl>
       <p class="subtle">${breakEvenNote}</p>
       <p class="subtle">All-leg win probability is not profit probability. These are estimates, not guaranteed outcomes.</p>
-      <details><summary>Correlation and diversification</summary><ul><li>Strongest positive pair: ${pairLabel(positive)}</li><li>Strongest negative pair: ${pairLabel(negative)}</li></ul>
-      <p>${positive ? "Some legs share outcome risk. A higher joint probability does not mean better diversification." : "No positive pair was reported; this does not establish independence."}</p>
-      ${negative ? "<p>The negatively related legs may work against each other.</p>" : ""}
-      <h4>Exposure within this entry</h4><ul>${exposure}</ul><p class="subtle">Repeated players and games concentrate exposure. Unknown labels mean exposure could not be fully assessed.</p></details></section>`;
+      <details><summary>How the picks affect each other</summary>
+      <p>${positive ? `The picks most likely to move together are ${pairLabel(positive)}. If one misses, the other may be more likely to miss too.` : "The model found no positive link between picks. That does not mean the picks are independent."}
+      ${negative ? `The picks most likely to work against each other are ${pairLabel(negative)}.` : ""}</p>
+      <p>${exposure || "No repeated details were found among the known picks."} Repeating a player or game can put more of the card at risk from a single event.</p></details></section>`;
   }
   window.EdgeIQEntrySummary = { render, payoutComparison };
 })();

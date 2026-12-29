@@ -3944,6 +3944,24 @@ def test_ai_parlay_chat_parses_risk_and_confirmation_intent():
     assert request["confirmed_only"] is True
 
 
+def test_ai_parlay_chat_balanced_retry_is_explicit(monkeypatch):
+    calls = []
+
+    def search(platform, request, relaxed=False):
+        calls.append((request["risk_profile"], request["sport"], request["direction_filter"],
+                      request["leg_count"], request["game_keys"], request["standard_only"], relaxed))
+        return [], {}
+
+    monkeypatch.setattr(web_app, "_parlay_chat_suggestions", search)
+    payload = ParlayChatPayload(message="safer 2-leg NBA only Unders", game_keys=["game"], standard_only=True)
+    first = ai_parlay_chat(payload)
+    assert first["search"]["can_try_balanced"]
+    assert len(calls) == 1
+    retry = ai_parlay_chat(payload.model_copy(update={"try_balanced": True}))
+    assert retry["request"]["risk_profile"] == "balanced"
+    assert calls == [(risk, "NBA", "Under", 2, ["game"], True, False) for risk in ("safe", "balanced")]
+
+
 def test_ai_parlay_chat_preserves_confirmed_direction_and_size(monkeypatch):
     calls = []
 
@@ -4025,9 +4043,10 @@ def test_ai_parlay_chat_returns_structured_context(monkeypatch):
     body = ai_parlay_chat(ParlayChatPayload(message="safer 3 leg WNBA", platform="PrizePicks", sport="All Sports"))
 
     assert body["request"]["risk_profile"] == "safe"
-    assert body["search"]["relaxed"] is True
-    assert body["search"]["exclude_correlated"] is False
-    assert body["local_model"]["reasons"]
+    assert body["search"]["relaxed"] is False
+    assert body["search"]["exclude_correlated"] is True
+    assert body["suggestion"] is None
+    assert body["search"]["can_try_balanced"] is True
     assert "alternatives" in body
 
 

@@ -32,6 +32,8 @@ def parlay_chat_payload(
     local_model_card: Callable[[list[dict]], dict],
 ) -> dict:
     request = parse_request(payload.message, payload.sport)
+    if payload.try_balanced and request.get("risk_profile") == "safe":
+        request["risk_profile"] = "balanced"
     if payload.leg_count is not None:
         request["leg_count"] = payload.leg_count
     request["game_keys"] = sorted({key.strip() for key in payload.game_keys if key.strip()})
@@ -52,20 +54,14 @@ def parlay_chat_payload(
         return {"request": request, "suggestion": None, "alternatives": [], "message": message,
                 "ai_enabled": False, "model": local_model_version, "search": {"invalid_request": True}}
     suggestions, search = find_suggestions(payload.platform, request)
-    if not suggestions and not (revising or request.get("confirmed_only") or request["game_keys"] or request["standard_only"]):
-        suggestions, search = find_suggestions(
-            payload.platform,
-            {**request, "risk_profile": "balanced"},
-            relaxed=True,
-        )
     serialized = [serialize_suggestion(suggestion) for suggestion in suggestions]
     local_message, local_pick = local_response(serialized, request)
     selected = local_pick.suggestion if local_pick else (serialized[0] if serialized else None)
-    ai_text, ai_error, ai_provider, ai_model = ai_response(
-        payload.message,
-        [selected] if selected else [],
-        request,
-    )
+    ai_text, ai_error, ai_provider, ai_model = None, None, "", ""
+    if selected:
+        ai_text, ai_error, ai_provider, ai_model = ai_response(
+            payload.message, [selected], request,
+        )
     no_match = (
         "No card met these filters. "
         + ("Add a selected game or reduce the card size. " if request["game_keys"] else "Try fewer legs. ")
@@ -74,6 +70,10 @@ def parlay_chat_payload(
     )
     if revising:
         no_match = "No revision fit. A kept pick may no longer be available or may conflict with the filters. Your previous card was not changed."
+    elif not selected and request.get("risk_profile") == "safe":
+        search = {**search, "can_try_balanced": True}
+        no_match = ("No card met the conservative filters. Try fewer legs, or search balanced cards "
+                    "with the same sport, games, direction, line type and card size.")
     return {
         "message": ai_text or (local_message if selected else no_match),
         "suggestion": selected,

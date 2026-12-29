@@ -361,7 +361,7 @@ function confidenceMovementText(prop) {
   const adjustment = Number(calibration.probability || 0) - Number(calibration.raw_probability || 0);
   if (Math.abs(adjustment) < 0.1) return "";
   const direction = adjustment > 0 ? "up" : "down";
-  return `Why this moved: confidence moved ${direction} ${Math.abs(adjustment).toFixed(1)} pts using ${escapeHtml(calibration.tier || "segment")} calibration from ${Number(calibration.sample_size || 0)} independent results.`;
+  return `After reviewing ${Number(calibration.sample_size || 0)} independent results, EdgeIQ adjusted confidence ${direction} by ${Math.abs(adjustment).toFixed(1)} percentage points.`;
 }
 
 function suggestionMetaRow(suggestion) {
@@ -375,7 +375,21 @@ function suggestionMetaRow(suggestion) {
 }
 
 function confidenceMoveNotes(props = []) {
-  return (props || [])
+  const feedback = (props || []).map(prop => {
+    const change = prop.forecast_snapshot?.line_feedback;
+    if (!change) return "";
+    const label = `${prop.player}’s ${change.line_type || "posted"} line of ${prop.line} ${prop.stat.toLowerCase().replaceAll(" + ", " and ")}`;
+    const delta = Number(change.adjustment);
+    if (!Number.isFinite(delta)) return "";
+    const before = Number(change.before).toFixed(2);
+    const after = Number(change.after).toFixed(2);
+    const note = change.shared ? `For ${label}, EdgeIQ kept the ${after}% estimate from Today without adjusting it again.`
+      : change.line_type === "unknown" ? `EdgeIQ could not identify the line type for ${prop.player}, so it skipped the adjustment.`
+      : delta === 0 ? `Past results left confidence in ${label} unchanged at ${after}%.`
+      : `Past results ${delta > 0 ? "raised" : "lowered"} confidence in ${label} from ${before}% to ${after}%, a change of ${Math.abs(delta).toFixed(2)} percentage points.`;
+    return `<p class="confidence-move-note">${escapeHtml(note)}</p>`;
+  }).join("");
+  return feedback + (props || [])
     .map(confidenceMovementText)
     .filter(Boolean)
     .slice(0, 2)
@@ -3939,12 +3953,12 @@ async function loadAskParlayGames() {
   }
 }
 
-async function askAiParlay() {
+async function askAiParlay(retry = null) {
   const sequence = ++askEntrySequence;
   $("ai-parlay-status").textContent = "Finding today's best fit...";
   $("ai-parlay-response").classList.add("muted-card");
   $("ai-parlay-response").textContent = "Scoring candidates, checking risk, and looking for clean alternatives...";
-  const request = {
+  const request = retry || {
       message: $("ai-parlay-input").value || "you need a parlay?",
       platform: askParlayPlatform(),
       sport: $("props-sport").value,
@@ -3952,7 +3966,15 @@ async function askAiParlay() {
       game_keys: $("ai-parlay-games").dataset.platform === askParlayPlatform()
         ? [...$("ai-parlay-games").querySelectorAll("input:checked")].map((input) => input.value) : [],
   };
-  const data = await api("/api/ai/parlay-chat", { method: "POST", body: JSON.stringify(request) });
+  let data;
+  try {
+    data = await api("/api/ai/parlay-chat", { method: "POST", body: JSON.stringify(request) });
+  } catch (error) {
+    if (sequence !== askEntrySequence) return;
+    $("ai-parlay-status").textContent = "Search unavailable";
+    $("ai-parlay-response").textContent = humanErrorMessage(error, "Try again. Your draft is unchanged.");
+    return;
+  }
   if (sequence !== askEntrySequence) return;
   askEntryRequest = request;
   state.lastAiRecommendation = data;
@@ -3961,6 +3983,41 @@ async function askAiParlay() {
     : `EdgeIQ Local · ${data.model} · ${data.request?.risk_profile || "balanced"} · ${data.request?.sport_label || "All Sports"} · ${data.request?.leg_count || 3} legs${data.ai_error ? ` · ${humanizeErrorText(data.ai_error)}` : ""}`;
   $("ai-parlay-response").classList.remove("muted-card");
   renderAiParlayResponse(data);
+}
+
+function plainMatchup(value, sport) {
+  const teams = {
+    NBA: {ATL:"Atlanta", BOS:"Boston", BKN:"Brooklyn", CHA:"Charlotte", CHI:"Chicago", CLE:"Cleveland",
+      DAL:"Dallas", DEN:"Denver", DET:"Detroit", GS:"Golden State", GSW:"Golden State", HOU:"Houston",
+      IND:"Indiana", LAC:"Los Angeles Clippers", LAL:"Los Angeles Lakers", MEM:"Memphis", MIA:"Miami",
+      MIL:"Milwaukee", MIN:"Minnesota", NO:"New Orleans", NOP:"New Orleans", NY:"New York", NYK:"New York",
+      OKC:"Oklahoma City", ORL:"Orlando", PHI:"Philadelphia", PHX:"Phoenix", PHO:"Phoenix", POR:"Portland",
+      SAC:"Sacramento", SA:"San Antonio", SAS:"San Antonio", TOR:"Toronto", UTA:"Utah", WAS:"Washington"},
+    NFL: {ARI:"Arizona", ATL:"Atlanta", BAL:"Baltimore", BUF:"Buffalo", CAR:"Carolina", CHI:"Chicago",
+      CIN:"Cincinnati", CLE:"Cleveland", DAL:"Dallas", DEN:"Denver", DET:"Detroit", GB:"Green Bay",
+      HOU:"Houston", IND:"Indianapolis", JAX:"Jacksonville", JAC:"Jacksonville", KC:"Kansas City",
+      LAC:"Los Angeles Chargers", LAR:"Los Angeles Rams", LV:"Las Vegas", MIA:"Miami", MIN:"Minnesota",
+      NE:"New England", NO:"New Orleans", NYG:"New York Giants", NYJ:"New York Jets", PHI:"Philadelphia",
+      PIT:"Pittsburgh", SEA:"Seattle", SF:"San Francisco", TB:"Tampa Bay", TEN:"Tennessee", WAS:"Washington"},
+  }[sport];
+  const name = code => teams?.[code] || code;
+  return String(value || "").replace(/\b([A-Z]{2,4})\s*@\s*([A-Z]{2,4})\b/g, (_, away, home) => `${name(away)} at ${name(home)}`)
+    .replace(/\b(against|versus|vs\.?)\s+([A-Z]{2,4})\b/g, (_, prefix, code) => `${prefix} ${name(code)}`);
+}
+
+function explanationProse(values, sport) {
+  return (Array.isArray(values) ? values : [values]).map(value => {
+    const text = humanizeCopilotText(String(value || "")
+      .replace(/(?:^|\n)\s*(?:[•*-]|\d+[.)])\s+/g, " ")
+      .replace(/\bDirection:\s*(Over|Under)\b/gi, "$1.")
+      .replace(/\bMain risk:\s*/gi, "The main risk is ")
+      .replace(/\bContext:\s*/gi, "Consider this: "));
+    const prose = plainMatchup(text, sport)
+      .replace(/\b(\d+(?:\.\d+)?)\s*(?:pp|pts)\b\.?/gi, "$1 percentage points")
+      .replace(/\bPRA\b/g, "points, rebounds and assists")
+      .replace(/\s*\+\s*(?=assists|rebounds)/gi, " and ");
+    return prose && !/[.!?]$/.test(prose) ? prose + "." : prose;
+  }).filter(Boolean).join(" ");
 }
 
 function renderAiParlayResponse(data) {
@@ -3979,7 +4036,8 @@ function renderAiParlayResponse(data) {
       ${data.request?.game_keys?.length ? `<span class="status-pill status-available">${data.request.game_keys.length} selected games</span>` : ""}
     </div>
     ${suggestion && data.search?.relaxed ? '<p class="warning">The initial search found no card. This alternative uses looser risk and correlation filters.</p>' : ""}
-    <p>${escapeHtml(data.message)}</p>
+    <p>${escapeHtml(explanationProse(data.message, data.request?.sport || props[0]?.sport))}</p>
+    ${!suggestion && data.search?.can_try_balanced ? '<button type="button" class="secondary" id="ask-try-balanced">Try balanced cards</button>' : ""}
     ${!suggestion && Number.isInteger(data.search?.filtered_offer_count) ? `<p class="subtle">${data.search.filtered_offer_count} matching offers before card checks.</p>` : ""}
     ${suggestion ? `
       <div class="ai-slip-summary">
@@ -3996,8 +4054,8 @@ function renderAiParlayResponse(data) {
         ${props.map((prop, index) => `
           <div class="ai-leg-row">
             <strong>${escapeHtml(prop.player)}</strong>
-            <span>${directionBadge(prop.direction || "Over")} ${escapeHtml(prop.stat)} ${escapeHtml(prop.line ?? "")}</span>
-            <small>${escapeHtml(prop.sport || "")}${prop.game ? ` · ${escapeHtml(prop.game)}` : ""}</small>
+            <span>${directionBadge(prop.direction || "Over")} ${escapeHtml(prop.stat.replaceAll(" + ", " and "))} ${escapeHtml(prop.line ?? "")}</span>
+            <small>${escapeHtml(prop.sport || "")}${prop.game ? ` · ${escapeHtml(plainMatchup(prop.game, prop.sport))}` : ""}</small>
             ${prop.revision_pick_key ? `<label><input type="checkbox" data-keep-ai-leg="${index}"> Keep leg ${index + 1}</label>` : ""}
           </div>
         `).join("")}
@@ -4010,11 +4068,11 @@ function renderAiParlayResponse(data) {
     ${suggestion ? `<div class="ai-reason-grid">
       <div>
         <strong>Why this one</strong>
-        ${(reasons.length ? reasons : ["Best available blend of confidence, edge, and data quality."]).map((reason) => `<p>${escapeHtml(reason)}</p>`).join("")}
+        <p>${escapeHtml(explanationProse(reasons.length ? reasons : "This card ranked highest for its projected edge, confidence and data quality."))}</p>
       </div>
       <div>
         <strong>Watchouts</strong>
-        ${(cautions.length ? cautions : ["Recheck injuries, game time, and line movement before placing."]).map((caution) => `<p>${escapeHtml(caution)}</p>`).join("")}
+        <p>${escapeHtml(explanationProse(cautions.length ? cautions : "Check for injuries and line changes before placing the card."))}</p>
       </div>
     </div>` : ""}
     ${alternatives.length ? `
@@ -4030,6 +4088,9 @@ function renderAiParlayResponse(data) {
     ` : ""}
   `;
   const loadable = [suggestion, ...alternatives].filter(Boolean);
+  $("ask-try-balanced")?.addEventListener("click", () => {
+    if (askEntryRequest) askAiParlay({ ...askEntryRequest, try_balanced: true });
+  });
   document.querySelectorAll("[data-load-ai-suggestion]").forEach((button) => {
     button.addEventListener("click", () => {
       const selected = loadable[Number(button.dataset.loadAiSuggestion)];
@@ -4155,16 +4216,16 @@ function renderCopilotResponse(data) {
       <span class="subtle">${escapeHtml(data.model || "")}</span>
     </div>
     <section class="copilot-decision-brief">
-      <div class="copilot-bottom-line"><span>Bottom line</span><h3>${escapeHtml(humanizeCopilotText(response.recommendation || "Evidence review"))}</h3><p>${escapeHtml(humanizeCopilotText(response.answer || "No answer was available."))}</p></div>
+      <div class="copilot-bottom-line"><span>Bottom line</span><h3>${escapeHtml(humanizeCopilotText(response.recommendation || "Evidence review"))}</h3><p>${escapeHtml(explanationProse(response.answer || "No answer was available."))}</p></div>
       <div class="copilot-brief-grid ${quick ? "copilot-brief-quick" : ""}">
         ${quick ? "" : `
-        <div><strong>Why</strong><ul>${(response.supporting_evidence || []).slice(0, 4).map((row) => `<li>${escapeHtml(humanizeCopilotText(row))}</li>`).join("") || "<li>No verified support was returned.</li>"}</ul></div>
+        <div><strong>Why</strong><p>${escapeHtml(explanationProse((response.supporting_evidence || []).slice(0, 4)) || "No verified evidence was available.")}</p></div>
         `}
         <div><strong>What could go wrong</strong><p>${escapeHtml(humanizeCopilotText(response.counterargument || "No counterargument was returned."))}</p></div>
         ${quick ? "" : `
         <div><strong>Suggested action</strong><p>${escapeHtml(humanizeCopilotText(response.suggested_correction || "No correction was suggested."))}</p></div>
         `}
-        <div><strong>Still unknown</strong><ul>${(response.missing_information || []).slice(0, 4).map((row) => `<li>${escapeHtml(humanizeCopilotText(row))}</li>`).join("") || "<li>No important gaps were reported.</li>"}</ul></div>
+        <div><strong>Still unknown</strong><p>${escapeHtml(explanationProse((response.missing_information || []).slice(0, 4)) || "No important gaps were reported.")}</p></div>
       </div>
     </section>
     ${copilotResponseMode === "quant" ? `<div class="copilot-quant-facts"><strong>Recorded figures</strong>${numericFacts.length
@@ -4550,7 +4611,7 @@ function renderEntryProps() {
       ? `<small class="danger-text">Direction unavailable for this offer. Review before continuing.</small>` : "";
     const evidence = [
       escapeHtml(prop.platform || $("entry-platform")?.value || "Platform unavailable"),
-      prop.game ? escapeHtml(prop.game) : "Matchup unavailable",
+      prop.game ? escapeHtml(plainMatchup(prop.game, prop.sport)) : "Matchup unavailable",
       prop.game_time ? `${escapeHtml(gameStartInputValue(prop.game_time).replace("T", " "))} local start` : "Start time unavailable",
       escapeHtml(prop.line_offer_type === "standard" ? "Standard line" : `${prop.line_offer_type || "Adjusted"} line`),
       confidenceLabel(prop.confidence),
@@ -4564,7 +4625,7 @@ function renderEntryProps() {
       <tr data-entry-leg="${index}">
         <td data-label="Player"><strong>${escapeHtml(prop.player)}</strong><small class="entry-leg-evidence">${evidence.join(" · ")}</small><small class="entry-leg-tracking ${prop.end_to_end_confirmed ? "is-ready" : ""}">${escapeHtml(tracking)}</small>${directionWarning}</td>
         <td data-label="Pick">${gameWinner ? `<span class="direction-badge direction-over">WIN</span>` : directionBadge(prop.direction || "Over")}${differs ? `<small class="model-disagreement">EdgeIQ: ${escapeHtml(correction.suggested_direction)}</small>` : ""}</td>
-        <td data-label="Stat">${escapeHtml(prop.stat)}</td>
+        <td data-label="Stat">${escapeHtml(prop.stat.replaceAll(" + ", " and "))}</td>
         <td data-label="Line">${gameWinner ? "Wins game" : prop.line}</td>
         <td data-label="Projection">${projection}</td>
         <td data-label="Edge">${edge}</td>
@@ -4915,13 +4976,13 @@ function parsePayoutSchedule(value) {
   return schedule;
 }
 
-function analysisBulletList(values, className = "analysis-bullet-list", limit = Infinity) {
+function analysisBulletList(values, className = "", limit = Infinity) {
   const items = (Array.isArray(values) ? values : [values])
     .flatMap((value) => String(value || "").trim().split(/(?<=[.!?])\s+(?=[A-Z0-9])/))
     .map((value) => value.trim())
     .filter(Boolean);
   if (!items.length) return "";
-  return `<ul class="${className}">${items.slice(0, limit).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
+  return `<p class="${className.replace("analysis-bullet-list", "")}">${escapeHtml(items.slice(0, limit).join(" "))}</p>`;
 }
 
 function renderAnalysis(data) {
@@ -4964,13 +5025,13 @@ function renderAnalysis(data) {
       <div class="entry-correction correction-${escapeHtml(action)}">
         <div class="entry-correction-copy">
           <div class="suggestion-top">
-            <strong>${escapeHtml(leg.player)} · ${escapeHtml(leg.stat)} ${Number(leg.line).toFixed(1)}</strong>
+            <strong>${escapeHtml(leg.player)} · ${escapeHtml(leg.stat.replaceAll(" + ", " and "))} ${Number(leg.line).toFixed(1)}</strong>
             <span class="status-pill status-${action === "keep" ? "positive" : action === "flip" ? "warning" : "danger"}">${escapeHtml(actionLabel)}</span>
           </div>
           ${analysisBulletList([
             leg.message || "",
             leg.reason || "",
-            `${Number(leg.confidence || 0).toFixed(1)}% model confidence`,
+            leg.confidence == null ? "" : `The model estimates a ${Number(leg.confidence).toFixed(1)}% chance that this pick hits.`,
           ], "analysis-bullet-list compact-analysis-bullets")}
         </div>
         ${action === "flip" || action === "remove"
@@ -4992,8 +5053,8 @@ function renderAnalysis(data) {
     .map((prop) => `
       <div class="suggestion compact-suggestion">
         <strong>${propPickText(prop)}</strong>
-        <p>${Number(prop.espn.hit_rate || 0).toFixed(1)}% hit · ${prop.espn.sample_size} ESPN games · Recent avg ${prop.espn.recent_average ?? "-"}</p>
-        <p class="subtle">${prop.projection_source === "espn_recent_form" ? "Projection adjusted with ESPN recent form" : "Projection reviewed against ESPN history"} · Confidence ${prop.espn.confidence_adjustment >= 0 ? "+" : ""}${Number(prop.espn.confidence_adjustment || 0).toFixed(1)}</p>
+        <p>${prop.espn.hit_rate == null ? "The hit rate is unavailable." : `This pick hit in ${Number(prop.espn.hit_rate).toFixed(1)}% of the ${Number(prop.espn.sample_size)} games ESPN recorded.`} ${prop.espn.recent_average == null ? "" : `The player recently averaged ${escapeHtml(prop.espn.recent_average)} for this stat.`}</p>
+        <p class="subtle">EdgeIQ checked the projection against ESPN history. ${Number(prop.espn.confidence_adjustment) ? `That ${prop.espn.confidence_adjustment > 0 ? "raised" : "lowered"} confidence by ${Math.abs(Number(prop.espn.confidence_adjustment)).toFixed(1)} percentage points.` : ""}</p>
         ${confidenceMovementText(prop) ? `<p class="confidence-move-note">${escapeHtml(confidenceMovementText(prop))}</p>` : ""}
       </div>
     `).join("");
@@ -5004,7 +5065,7 @@ function renderAnalysis(data) {
         <strong>${signal.source} · ${prop.player}</strong>
         <p>${signal.message}</p>
         <p class="subtle">Projection ${signal.projection_delta >= 0 ? "+" : ""}${Number(signal.projection_delta || 0).toFixed(2)} · Confidence ${signal.confidence_delta >= 0 ? "+" : ""}${Number(signal.confidence_delta || 0).toFixed(1)}</p>
-        ${Number(signal.confidence_delta || 0) ? `<p class="confidence-move-note">Why this moved: ${escapeHtml(signal.source)} changed confidence ${signal.confidence_delta > 0 ? "up" : "down"} ${Math.abs(Number(signal.confidence_delta || 0)).toFixed(1)} pts.</p>` : ""}
+        ${Number(signal.confidence_delta || 0) ? `<p class="confidence-move-note">Evidence from ${escapeHtml(signal.source)} ${signal.confidence_delta > 0 ? "raised" : "lowered"} confidence by ${Math.abs(Number(signal.confidence_delta || 0)).toFixed(1)} percentage points.</p>` : ""}
       </div>
     `).join("");
   const qualityRows = (data.entry.props || []).map((prop) => `
@@ -5025,7 +5086,7 @@ function renderAnalysis(data) {
       </div>
       <p>${escapeHtml(leg.direction || "Over")} · selected ${escapeHtml(platformValue.selected_platform || "-")} ${leg.selected_line ?? "-"} · value ${Number(leg.best_value || 0) >= 0 ? "+" : ""}${Number(leg.best_value || 0).toFixed(2)}</p>
       ${leg.market_consensus?.available
-        ? `<p class="subtle">Market ${Number(leg.market_consensus.market_probability || 0).toFixed(1)}% no-vig · ${Number(leg.market_consensus.book_count || 0)} exact-line books</p>`
+        ? `<p class="subtle">After removing the sportsbooks’ margin, the estimated chance is ${Number(leg.market_consensus.market_probability || 0).toFixed(1)}%. This uses the same line at ${Number(leg.market_consensus.book_count || 0)} sportsbooks.</p>`
         : `<p class="subtle">${escapeHtml(leg.market_consensus?.reason || "Exact-line market consensus unavailable.")}</p>`}
     </div>
   `).join("");
@@ -5257,7 +5318,7 @@ async function reviewEntryWithAi() {
     <div class="analysis-card" style="margin-top:14px">
       <h3>AI Entry Review</h3>
         <p class="subtle">${data.ai_enabled ? `${escapeHtml(data.ai_provider || "AI")} assisted · ${escapeHtml(data.model)}` : `EdgeIQ Local review${data.ai_error ? ` · ${humanizeErrorText(data.ai_error)}` : ""}`}</p>
-      <p>${data.review}</p>
+      <p>${escapeHtml(explanationProse(data.review, state.entryProps[0]?.sport))}</p>
     </div>
   `;
   $("entry-status").textContent = data.ai_enabled ? `${data.ai_provider || "AI"} review complete.` : "EdgeIQ Local review complete.";
