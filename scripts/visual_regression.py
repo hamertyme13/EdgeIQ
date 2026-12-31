@@ -523,7 +523,7 @@ def capture_entry_summary(page: Page, viewport_name: str) -> dict:
     panel = page.locator(".consumer-entry-summary")
     assert "Unverified payout" in panel.inner_text()
     assert "2.0 percentage points" in panel.inner_text()
-    assert "AAA @ BBB (2 legs)" in panel.inner_text()
+    assert "Game AAA @ BBB appears on 2 legs." in panel.inner_text()
     issues = visual_issues(page)
     assert not issues["horizontal_overflow"], issues
     assert not issues["clipped_buttons"], issues
@@ -682,7 +682,7 @@ def capture_best_lines(page: Page, viewport_name: str) -> dict:
     page.locator('[data-entry-step="props"]').click()
     assert 'Direction unavailable' in page.locator('#entry-props').inner_text()
     leg_evidence = page.locator('#entry-props .entry-leg-evidence').inner_text()
-    for detail in ('AAA @ BBB', '61.5% confidence', 'Provider-backed'):
+    for detail in ('AAA at BBB', '61.5% confidence', 'Provider-backed'):
         assert detail in leg_evidence, leg_evidence
     if viewport_name == 'mobile':
         assert not page.locator('.entry-action-dock').is_visible()
@@ -695,8 +695,9 @@ def capture_best_lines(page: Page, viewport_name: str) -> dict:
             "(element) => getComputedStyle(element).position") == 'static'
     assert page.locator('[data-edit-field="direction"] option', has_text='Over').get_attribute('disabled') is not None
     page.locator('[data-edit-field="direction"]').select_option(label='Under')
+    page.locator('[data-save-prop="0"]').scroll_into_view_if_needed()
     page.locator('[data-save-prop="0"]').click()
-    assert page.evaluate('state.entryProps[0].direction') == 'Under'
+    assert page.evaluate('state.entryProps[0].direction') == 'Under', page.locator('#entry-status').inner_text()
     assert 'Direction unavailable' not in page.locator('#entry-props').inner_text()
     page.screenshot(path=OUTPUT / f'{viewport_name}-entry-direction-review.png', full_page=True)
     from urllib.parse import parse_qs, urlparse
