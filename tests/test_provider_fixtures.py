@@ -220,10 +220,11 @@ def test_espn_nhl_final_summary_supports_skater_and_goalie_markets() -> None:
             "statistics": [
                 {
                     "name": "forwards",
-                    "labels": ["BS", "HT", "G", "A", "SOG"],
+                    "labels": ["BS", "HT", "G", "A", "S", "SOG"],
+                    "keys": ["blockedShots", "hits", "goals", "assists", "shotsTotal", "shootoutGoals"],
                     "athletes": [{
                         "athlete": {"id": "nhl-1", "displayName": "Test Skater"},
-                        "stats": ["2", "3", "1", "2", "5"],
+                        "stats": ["2", "3", "1", "2", "5", "0"],
                     }],
                 },
                 {
@@ -270,6 +271,11 @@ def test_prizepicks_fixture_preserves_offer_and_pra(monkeypatch) -> None:
     assert row["game"] == "LAS @ NYL"
     assert row["game_time"] == "2026-07-25T19:00:00Z"
     assert row["provider_game_id"] == "WNBA_game_123"
+    from services.offer_snapshot import canonical_offer
+
+    offer = canonical_offer(row | {"platform": "PrizePicks"})
+    assert offer is not None
+    assert offer["provider_event_id"] == "WNBA_game_123"
     assert request["timeout"] == 10
     assert request["retries"] == 1
 

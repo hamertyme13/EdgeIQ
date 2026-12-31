@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 
 from data.providers.statshawk import _TEAM_NAMES
 from repository.repositories.entry_repository import EntryRepository
@@ -18,20 +18,39 @@ def game_group_key(sport: str, game: str) -> str:
     return canonical_matchup_key(game, aliases)
 
 
-def matchup_offers(rows: list[dict], sport: str, game: str, day: date) -> list[dict]:
+def matchup_offers(rows: list[dict], sport: str, game: str, day: date, start: str = "") -> list[dict]:
+    def timestamp(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed.timestamp() if parsed.tzinfo else None
+        except ValueError:
+            return None
+
+    requested_start = timestamp(start)
     key = game_group_key(sport, game)
     offers: dict[tuple, dict] = {}
+    ambiguous: set[tuple[str, str]] = set()
     for row in rows:
         if (str(row.get("sport") or row.get("league") or "").upper() != sport
                 or not _game_on_day(row.get("game_time"), day)
                 or "@" not in key or game_group_key(sport, row.get("game") or "") != key):
             continue
+        if start:
+            posted_start = timestamp(row.get("game_time"))
+            if requested_start is None or posted_start is None or abs(requested_start - posted_start) > 1800:
+                ambiguous.add((row.get("platform") or "", f"{sport}|{canonical_matchup_key(row.get('game'))}"))
+                continue
         player = canonical_person_key(row.get("player"))
         if player and row.get("stat") and row.get("line") is not None:
             identity = (player, row["stat"], row.get("platform"), row["line"])
             offers.setdefault(identity, {field: row.get(field) for field in (
-                "player", "stat", "line", "platform", "team", "game",
-            )} | {"sport": sport})
+                "player", "stat", "line", "platform", "team", "game", "direction", "projection",
+                "provider_offer_verified_at", "provider_offer_observed_at",
+            )} | {"sport": sport, "generator_key": f"{sport}|{canonical_matchup_key(row.get('game'))}",
+                 "player_key": player})
+    for offer in offers.values():
+        if (offer.get("platform") or "", offer["generator_key"]) in ambiguous:
+            offer["generator_key"] = ""
     return list(offers.values())
 
 

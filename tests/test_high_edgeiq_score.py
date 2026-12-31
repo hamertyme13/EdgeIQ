@@ -28,7 +28,9 @@ def test_saved_card_score_is_distinct_from_probability():
 
 
 def test_auto_sample_requires_a_saved_ninety_plus_card_score(monkeypatch):
-    suggestions = [SimpleNamespace(score=89), SimpleNamespace(score=101)]
+    suggestions = [SimpleNamespace(score=89, entry=94), SimpleNamespace(score=101, entry=45)]
+    monkeypatch.setattr(web_app, "_entry_payout_analysis", lambda entry: {})
+    monkeypatch.setattr(web_app, "entry_recommendation", lambda entry, payout: {"score": entry})
     monkeypatch.setattr(web_app, "_paper_calibration_suggestions", lambda *args, **kwargs: suggestions)
     chosen = []
 
@@ -41,8 +43,31 @@ def test_auto_sample_requires_a_saved_ninety_plus_card_score(monkeypatch):
         AutoPaperCalibrationPayload(sport="WNBA", standard_batch=True, dry_run=True),
         {}, set(), [], [], {}, {},
     )
-    assert result == {"status": "created", "created": True, "card_score": 101.0}
+    assert result == {"status": "created", "created": True, "card_score": 94.0}
+    assert chosen[0][0] == 89
     assert chosen[0][1]["type"] == "HighEdgeIQScore"
+
+
+def test_reviewed_accuracy_separates_samples_and_legacy_ranks():
+    def row(score, version, source, result="Win", recommended=True):
+        return {"status": "Settled", "result": result, "recommended_by_app": recommended,
+                "audit_snapshot": {"source": source, "score_version": version, "recommendation": {"score": score},
+                                   "model_payout_analysis": {"all_hit_probability": 35}}}
+    entries = [
+        row(92, "entry-analysis-100-v1", "builder"),
+        row(99, "generator-rank-v1", "auto_paper_calibration", "Loss"),
+        row(675, "generator-rank-v1", "auto_paper_calibration", "Loss"),
+        row(91, "entry-analysis-100-v1", "auto_paper_calibration"),
+        row(94, "entry-analysis-100-v1", "builder", recommended=False),
+    ]
+    result = EntryRepository._recommendation_accuracy(entries)
+    assert result["recommendations"]["decisions"] == 1
+    assert result["calibration_samples"]["decisions"] == 3
+    assert result["builder_cards"]["decisions"] == 1
+    assert result["reviewed_high_recommendations"]["wins"] == 1
+    assert result["reviewed_high_samples"]["tracked"] == 1
+    assert result["all_evaluated"]["tracked"] == 5
+    assert web_app._serialize_pending(entries[1])["model_score"] is None
 
 
 def test_yesterday_hits_includes_winning_legs_from_losing_entries(monkeypatch):

@@ -1,0 +1,29 @@
+.simlab-page main { max-width: 68rem; margin: auto; padding: 1.5rem; }
+.simlab-page header, .simlab-page section { padding-block: 1rem; border-bottom: 1px solid #394851; }
+.simlab-page header > span { color: #49dfb0; }
+.simlab-page form, .simlab-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .75rem;
+  align-items: end;
+}
+.simlab-page label { display: grid; gap: .375rem; min-width: 0; }
+.simlab-page input { min-width: 0; width: 100%; }
+.simlab-metrics dd { margin: 0; font-size: 1.25rem; font-weight: bold; }
+.simlab-page #report-results { overflow-x: auto; }
+.simlab-page th, .simlab-page td { padding: .5rem .75rem; text-align: left; }
+#line-results > div { padding: 16px; border: 1px solid var(--line-bright); border-radius: 8px; }
+#line-results strong { font-size: 22px; color: var(--primary); }
+#line-results .line-forecast { color: var(--secondary); display: block; margin-top: 14px; }
+#line-results { align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
+#line-results > div:first-child { border-color: var(--secondary); }
+#line-results label { margin-top: 16px; border-top: 1px solid var(--line-bright); padding-top: 12px; }
+#line-results input { min-height: 44px; }
+#line-results input[type="file"] { min-height: 0; padding: 8px; font-size: 13px; }
+#line-results img { display: block; max-width: 100%; max-height: 280px; margin: 10px auto; object-fit: contain; }
+#line-results select, #line-results button { width: 100%; margin-top: 8px; white-space: normal; }
+#power-quote-note { line-height: 1.55; max-width: 85ch; }
+#line-note, #line-results p { line-height: 1.55; }
+#line-comparison details { margin: 16px 0; }
+#line-comparison summary { cursor: pointer; }
+#line-games li { padding: 4px 0; }

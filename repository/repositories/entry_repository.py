@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from analytics.card_outcome_audit import audit_card_outcomes
+from analytics.card_outcome_audit import audit_card_outcomes, standard_line_accuracy
 from analytics.pickem_payouts import payout_schedule, settlement_return_multiplier
 from models.entry import Entry
 from models.stat_type import StatType
@@ -39,6 +39,26 @@ class EntryRepository:
         "PHO": "PHX",
         "GSV": "GS",
     }
+
+    @staticmethod
+    def settled_page(limit: int, offset: int = 0, *, entry_id: int | None = None,
+                     mode: str | None = None, platform: str | None = None) -> tuple[list[dict], int]:
+        EntryRepository._ensure_schema()
+        filters = [EntryModel.status == "Settled"]
+        if entry_id is not None:
+            filters.append(EntryModel.id == entry_id)
+        if mode:
+            filters.append(EntryModel.entry_mode == mode)
+        if platform:
+            filters.append(EntryModel.platform == platform)
+        with SessionLocal() as session:
+            total = int(session.scalar(select(func.count()).select_from(EntryModel).where(*filters)) or 0)
+            entries = list(session.scalars(select(EntryModel).where(*filters).order_by(
+                EntryModel.created_at.desc(), EntryModel.id.desc(),
+            ).limit(limit).offset(offset)))
+            grouped = EntryRepository._props_by_entry(session, entries)
+            return [EntryRepository._entry_dict(session, entry, grouped.get(entry.id, []))
+                    for entry in entries], total
 
     @staticmethod
     def paid_stake_between(start: datetime, end: datetime) -> float:
@@ -907,9 +927,41 @@ class EntryRepository:
                 "decisions": decisions,
             }
 
+        recommendations, samples, builder = [], [], []
+        for entry in entries:
+            audit = entry.get("audit_snapshot") or {}
+            if isinstance(audit, str):
+                try:
+                    audit = json.loads(audit)
+                except ValueError:
+                    audit = {}
+            if not isinstance(audit, dict):
+                audit = {}
+            if audit.get("source") == "auto_paper_calibration":
+                samples.append(entry)
+            elif entry.get("recommended_by_app") is True:
+                recommendations.append(entry)
+            elif EntryRepository._evaluated_card_probability(entry) is not None:
+                builder.append(entry)
+
+        def reviewed_high(rows):
+            return cohort([r for r in rows if (EntryRepository._reviewed_card_score(r) or 0) >= 90])
+
         return {
             **cohort(qualified),
+            "recommendations": cohort(recommendations),
+            "calibration_samples": cohort(samples),
+            "builder_cards": cohort(builder),
+            "reviewed_high_recommendations": reviewed_high(recommendations),
+            "reviewed_high_samples": reviewed_high(samples),
+            "recommendation_standard_lines": standard_line_accuracy(recommendations),
+            "sample_standard_lines": standard_line_accuracy(samples),
+            "recommendation_outcomes": audit_card_outcomes([
+                (r, probability) for r in recommendations
+                if (probability := EntryRepository._evaluated_card_probability(r)) is not None
+            ]),
             "all_evaluated": cohort(all_scored),
+            "standard_lines": standard_line_accuracy(entries),
             "high_edgeiq_score": cohort(high_score),
             "high_score_by_version": {version: cohort(rows) for version, rows in sorted(bounded_scores.items())},
             "high_score_out_of_scale": cohort([entry for entry in high_score if (EntryRepository._evaluated_card_score(entry) or 0) > 100]),
@@ -918,6 +970,19 @@ class EntryRepository:
             "calibration_only": sum(1 for _, probability in evaluated if probability is not None and probability < 60.0),
             "probability_unavailable": sum(1 for _, probability in evaluated if probability is None),
         }
+
+    @staticmethod
+    def _reviewed_card_score(entry: dict) -> float | None:
+        audit = entry.get("audit_snapshot") or {}
+        if isinstance(audit, str):
+            try:
+                audit = json.loads(audit)
+            except ValueError:
+                return None
+        if not isinstance(audit, dict) or audit.get("score_version") != "entry-analysis-100-v1":
+            return None
+        value = EntryRepository._evaluated_card_score(entry)
+        return value if value is not None and 0 <= value <= 100 else None
 
     @staticmethod
     def _evaluated_card_score(entry: dict) -> float | None:
@@ -1188,13 +1253,14 @@ class EntryRepository:
             PredictionLedgerRepository.settle(session, prop_model)
 
     @staticmethod
-    def _entry_dict(session: Session, entry: EntryModel) -> dict:
-        props = (
-            session.query(EntryPropModel)
-            .filter(EntryPropModel.entry_id == entry.id)
-            .order_by(EntryPropModel.id.asc())
-            .all()
-        )
+    def _entry_dict(session: Session, entry: EntryModel, props: list[EntryPropModel] | None = None) -> dict:
+        if props is None:
+            props = (
+                session.query(EntryPropModel)
+                .filter(EntryPropModel.entry_id == entry.id)
+                .order_by(EntryPropModel.id.asc())
+                .all()
+            )
         return {
             "id": entry.id,
             "platform": entry.platform,

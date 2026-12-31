@@ -5,6 +5,31 @@ from pathlib import Path
 import pytest
 
 
+def test_line_feedback_shows_each_leg_including_zero_and_shared():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required")
+    script = r"""
+const assert = require('node:assert/strict');
+const source = require('fs').readFileSync('web/static/app.js', 'utf8');
+global.escapeHtml = value => String(value).replaceAll('<', '&lt;');
+eval(source.slice(source.indexOf('function confidenceMoveNotes('),source.indexOf('function skeletonCards(')));
+global.confidenceMovementText = () => '';
+const props = [2.5,-5,0,1,-1,0].map((adjustment,i) => ({
+  player:'Player '+i, stat:'Points', line:10.5, forecast_snapshot:{line_feedback:{
+    before:60, after:60+adjustment, adjustment, shared:i===5,
+    line_type:['standard','discounted','premium'][i%3]
+  }}
+}));
+const notes = confidenceMoveNotes(props);
+assert.match(notes,/raised confidence.*from 60.00% to 62.50%, a change of 2.50 percentage points/);
+assert.match(notes,/lowered confidence.*from 60.00% to 55.00%, a change of 5.00 percentage points/);
+assert.match(notes,/unchanged at 60.00%/);
+assert.match(notes,/from Today without adjusting it again/);
+"""
+    subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
 def test_pass_card_loads_to_paper_and_is_not_presented_as_cleared():
     node = shutil.which("node")
     if not node:
@@ -31,12 +56,14 @@ global.marketState = {generatorRecentProps:{}};
 global.state = {recommendationOrigin:false};
 global.escapeHtml = value => String(value);
 global.gradeClass = () => '';
+global.recordComparison = global.propPickText = global.confidenceLabel = () => '';
 global.suggestionMetaRow = global.propPickList = global.confidenceMoveNotes = global.releaseStatusBlock = () => '';
 global.providerBaseMultiplier = () => 5;
 global.renderEntryPropsFromAnalyzed = () => {};
 global.setView = () => {};
 let labelSyncs = 0;
 global.syncEntryActionLabels = () => {labelSyncs++;};
+global.syncEntryPayoutTiers = global.clearEntryPayoutQuote = () => {};
 global.api = async () => ({suggestions:[{
   rank:1, grade:'F', action:'Pass', leg_count:3, score:20, warnings:[],
   entry:{props:[{player:'A'}]}, diversification:{prop_keys:[]},
@@ -81,11 +108,13 @@ global.marketState = {generatorRecentProps:{}};
 global.state = {recommendationOrigin:false};
 global.escapeHtml = value => String(value);
 global.gradeClass = () => '';
+global.recordComparison = global.propPickText = global.confidenceLabel = () => '';
 global.suggestionMetaRow = global.propPickList = global.confidenceMoveNotes = global.releaseStatusBlock = () => '';
 global.providerBaseMultiplier = () => 3;
 global.renderEntryPropsFromAnalyzed = () => {};
 global.setView = () => {};
 global.syncEntryActionLabels = () => {};
+global.syncEntryPayoutTiers = global.clearEntryPayoutQuote = () => {};
 global.api = async () => ({suggestions:[{
   rank:1, grade:'B', action:'Track on Paper', leg_count:2, score:72.4, warnings:[],
   release_status:{ok:false}, entry:{props:[{player:'A'}]}, diversification:{prop_keys:[]},
@@ -121,6 +150,8 @@ global.$ = id => elements[id];
 global.marketState = {generatorRecentProps:{}};
 global.escapeHtml = value => String(value);
 global.gradeClass = () => '';
+global.state = {};
+global.recordComparison = global.propPickText = global.confidenceLabel = () => '';
 global.suggestionMetaRow = global.propPickList = global.confidenceMoveNotes = global.releaseStatusBlock = () => '';
 global.api = async () => ({suggestions:[{
   rank:1, grade:'F', ranking_grade:'B', review_status:'complete', action:'Pass',
@@ -131,7 +162,7 @@ eval(source.slice(source.indexOf('async function loadProviderSuggestions('), sou
 (async () => {
   await loadProviderSuggestions('PrizePicks','prizepicks-generator-sport','prizepicks-generator-legs','prizepicks-suggestions-list');
   assert.match(list.innerHTML, /Reviewed F/);
-  assert.match(list.innerHTML, /Reviewed score 50.3/);
+  assert.match(list.innerHTML, /EdgeIQ score 50.3/);
   assert.match(list.innerHTML, /Full-card probability 24.1%/);
   assert.doesNotMatch(list.innerHTML, /Preliminary B/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -156,6 +187,8 @@ const elements = {
 global.$ = id => elements[id];
 global.marketState = {generatorRecentProps: {}};
 global.escapeHtml = value => String(value);
+global.state = {};
+global.recordComparison = () => {};
 global.humanizeErrorText = value => value;
 global.api = async url => {
   assert.match(url, /min_leg_confidence=50/);

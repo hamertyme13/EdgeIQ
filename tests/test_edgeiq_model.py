@@ -47,11 +47,11 @@ def test_local_model_response_includes_direction_and_model_identity():
 
     assert pick is not None
     assert MODEL_VERSION.startswith("edgeiq-local")
-    assert "A'ja Wilson Over Points 20.5" in message
+    assert "A'ja Wilson over 20.5 points." in message
     assert "EdgeIQ Local" in message
 
 
-def test_local_model_response_separates_individual_props_with_commas():
+def test_local_model_response_uses_plain_english_sentences():
     suggestion = _suggestion("A'ja Wilson", 66, 3.0, 85)
     suggestion["entry"]["props"].append(
         {
@@ -69,5 +69,5 @@ def test_local_model_response_separates_individual_props_with_commas():
     message, pick = compose_parlay_response([suggestion], {"leg_count": 2, "sport_label": "WNBA"})
 
     assert pick is not None
-    assert "A'ja Wilson Over Points 20.5, Paige Bueckers Under Assists 6.5" in message
-    assert "A'ja Wilson Over Points 20.5 + Paige Bueckers" not in message
+    assert "A'ja Wilson over 20.5 points. I would take Paige Bueckers under 6.5 assists." in message
+    assert "\n" not in message

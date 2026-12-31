@@ -276,6 +276,7 @@ def draftkings_pick6_health_row(settlement_status_key: str) -> dict:
         key_env="APIFY_TOKEN",
         settlement_status_key=settlement_status_key,
     )
+    row["actor_fallback"] = status
     if status["cached"]:
         row.update({
             "status": "fresh" if status["fresh"] else "stale",
@@ -308,6 +309,8 @@ def underdog_health_row(settlement_status_key: str) -> dict:
                 "Confirm each line in Underdog before placing an entry."
             ),
         })
+    elif actor.get("plan_limit_reached"):
+        row["message"] = "The Underdog Apify actor reached its plan limit and returned no offers. Check the actor subscription before retrying."
     elif row["status"] == "available":
         row.update({
             "status": "configured",
@@ -342,6 +345,8 @@ def provider_health_message(
         return f"{name} is configured but has not completed a recent verified refresh."
     if status == "missing_key":
         return f"Set {key_env} to enable {name}."
+    if name == "StatsHawk":
+        return "Optional final-stat feed. Set STATSHAWK_API_KEY in the EdgeIQ runtime to enable it."
     return f"{name} is not configured yet."
 
 
@@ -383,8 +388,8 @@ def pandascore_health_row(settlement_status_key: str) -> dict:
             "configured": False,
             "has_key": True,
             "message": (
-                "The PandaScore key is valid, but Historical player-stat access is not confirmed. "
-                "Upgrade the plan, then set PANDASCORE_HISTORICAL_STATS_ENABLED=true."
+                "A PandaScore key is configured, but historical player-stat access is not confirmed. "
+                "Verify that your plan includes historical player stats before enabling PANDASCORE_HISTORICAL_STATS_ENABLED."
             ),
         })
     return row

@@ -1,3 +1,4 @@
+from math import isfinite
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -50,6 +51,7 @@ class EntryPayload(BaseModel):
     multiplier: float = Field(default=1.0, ge=1)
     payout_type: Literal["standard", "flex"] = "standard"
     payout_schedule: dict[str, float] = Field(default_factory=dict)
+    payout_promotion: Literal["unknown", "none", "applied"] = "unknown"
     recommended_by_app: bool = False
     recommendation_snapshot_id: str = ""
     tracking_override: bool = False
@@ -76,6 +78,29 @@ class EntryPayload(BaseModel):
                 f"{detected} entries support at most {max_legs} legs."
             )
         self.platform = detected
+        if (self.payout_schedule and detected == "PrizePicks" and self.payout_type == "standard"
+                and len(self.props) == 2 and (not self.payout_schedule.keys() <= {"0", "1", "2"}
+                    or any(not isfinite(value) or value < 0 for value in self.payout_schedule.values())
+                    or self.payout_schedule.get("2", 0) <= 1
+                    or any(self.payout_schedule.get(wins, 0) != 0 for wins in ("0", "1")))):
+            raise ValueError(
+                "Enter the two-correct payout shown for this PrizePicks Power Play (example: 2:3). "
+                "Do not enter tie, void, or reduced-card payouts in this field."
+            )
+        if self.payout_schedule:
+            leg_count = len(self.props)
+            if (leg_count < 2 or not self.payout_schedule.keys() <= {str(wins) for wins in range(leg_count + 1)}
+                    or any(not isfinite(value) or value < 0 for value in self.payout_schedule.values())
+                    or self.payout_schedule.get(str(leg_count), 0) <= 1):
+                raise ValueError("Payout tiers must match this card and include an all-correct multiplier above 1.")
+            if self.payout_type == "standard" and any(
+                wins != str(leg_count) and value != 0 for wins, value in self.payout_schedule.items()
+            ):
+                raise ValueError("Power payouts only accept a positive multiplier for all picks correct.")
+            if detected == "PrizePicks" and self.payout_type == "flex" and not all(
+                str(wins) in self.payout_schedule for wins in range(1, leg_count + 1)
+            ):
+                raise ValueError("Enter the full Flex payout table, including zero for tiers that pay nothing.")
         for prop in self.props:
             if "platform" not in prop.model_fields_set or not str(prop.platform or "").strip():
                 prop.platform = detected
@@ -97,11 +122,13 @@ class ShareSlipPayload(EntryPayload):
 
 
 class AutoPaperCalibrationPayload(BaseModel):
+    pregame_only: bool = False
     platform: str = "PrizePicks"
     sport: str = "All Sports"
     leg_count: int = Field(default=2, ge=2, le=6)
     max_entries: int = Field(default=3, ge=1, le=10)
     standard_batch: bool = False
+    include_prizepicks_alternates: bool = False
     high_only: bool = False
     batch_plan: list[int] | None = Field(default=None, min_length=1, max_length=6)
     prefer_confirmed: bool = True

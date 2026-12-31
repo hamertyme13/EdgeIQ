@@ -186,20 +186,21 @@ def ev_scanner(
     min_ev: float = 0.0,
     limit: int = 25,
     odds: int = -110,
+    line_only: bool = False,
     deps: DepsMark = None,  # type: ignore[assignment]
 ) -> dict:
     if -100 < odds < 100:
         raise HTTPException(status_code=422, detail="Enter American odds of -100 or lower, or +100 or higher.")
     _deps = deps if isinstance(deps, MarketDependencies) else get_deps()
     sport_filter = None if sport == "All Sports" else sport.upper()
-    rows = _deps.ev_scanner(platform, sport_filter, min_ev, limit, odds)
+    rows = _deps.ev_scanner(platform, sport_filter, min_ev, limit, None if line_only else odds)
     return {
         "props": rows,
         "platform": platform,
         "sport": sport,
         "min_ev": min_ev,
-        "odds": odds,
-        "ev_basis": "assumed_american_odds",
+        "odds": None if line_only else odds,
+        "ev_basis": "line_comparison" if line_only else "assumed_american_odds",
         "ev_verified": False,
         "count": len(rows),
     }

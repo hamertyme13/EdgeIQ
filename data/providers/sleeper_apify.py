@@ -11,6 +11,7 @@ from pathlib import Path
 
 import requests
 
+from data.providers.apify_guard import actor_health, actor_runs_paused, detect_limit, plan_limited
 from utils.stat_normalization import canonical_stat_label
 
 ACTOR_URL = "https://api.apify.com/v2/acts/zen-studio~sleeper-player-props/run-sync-get-dataset-items"
@@ -34,6 +35,7 @@ def configured() -> bool:
 def cache_status() -> dict:
     cached = _read_cache()
     return {
+        **actor_health(CACHE_PATH),
         "configured": configured(),
         "cached": cached is not None,
         "age_seconds": cached[0] if cached else None,
@@ -53,6 +55,8 @@ def fetch_projections(sport: str | None = None) -> list[dict]:
         cached = _read_cache(cache_path)
         if cached and cached[0] <= CACHE_TTL_SECONDS:
             return cached[1]
+        if actor_runs_paused() or plan_limited(CACHE_PATH):
+            return []
         token = (os.getenv("APIFY_TOKEN") or os.getenv("APIFY_API_TOKEN") or "").strip()
         leagues = (
             [_ACTOR_LEAGUES[requested]] if requested else
@@ -69,9 +73,12 @@ def fetch_projections(sport: str | None = None) -> list[dict]:
             response.raise_for_status()
             payload = response.json()
             items = payload if isinstance(payload, list) else payload.get("items", [])
+            if detect_limit(CACHE_PATH, items):
+                return []
             observed_at = datetime.now(UTC).isoformat()
             rows = [prop for item in items if (prop := normalize_offer(item, observed_at)) is not None]
-            _write_cache(rows, cache_path)
+            if rows or not cached or not cached[1]:
+                _write_cache(rows, cache_path)
             return rows
         except (requests.RequestException, ValueError, TypeError):
             return cached[1] if cached and cached[0] <= CACHE_TTL_SECONDS else []

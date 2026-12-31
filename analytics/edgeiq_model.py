@@ -43,17 +43,18 @@ def compose_parlay_response(suggestions: list[dict], request: dict | None = None
 
     suggestion = pick.suggestion
     legs = suggestion.get("entry", {}).get("props", [])
-    leg_text = ", ".join(
-        f"{prop.get('player', 'Player')} {prop.get('direction', 'Over')} {prop.get('stat', 'Prop')} {prop.get('line', '')}".strip()
+    leg_text = " ".join(
+        f"I would take {prop.get('player', 'Player')} {prop.get('direction', 'Over').lower()} "
+        f"{prop.get('line', '')} {prop.get('stat', 'Prop').lower()}."
         for prop in legs
     )
-    reasons = "; ".join(pick.reasons[:3]) or "best available blend of confidence, edge, and data quality"
-    cautions = "; ".join(pick.cautions[:2])
-    caution_text = f" Watchouts: {cautions}." if cautions else " Still review injuries, news, and your bankroll before placing it."
+    reasons = ", ".join(pick.reasons[:3])
+    explanation = f" The main reasons are {reasons}." if reasons else ""
+    caution_text = " Check for injuries and line changes before placing it."
     return (
-        f"My best {leg_count}-leg parlay for {sport_label} is {leg_text}. "
+        f"My best {leg_count}-leg parlay for {sport_label} has these picks. {leg_text} "
         f"EdgeIQ Local rates it {suggestion.get('grade', '-')} with a {pick.score:.1f} model score. "
-        f"Why: {reasons}.{caution_text}"
+        f"{explanation.strip()}{caution_text}"
     ), pick
 
 

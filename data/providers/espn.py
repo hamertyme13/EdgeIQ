@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from data.providers.cache import get_json
 from repository.repositories.final_stats_repository import FinalStatsRepository
 from repository.repositories.plausibility_rejection_repository import PlausibilityRejectionRepository
+from repository.repositories.research_evidence_repository import ResearchEvidenceRepository
 from utils.entity_normalization import canonical_matchup_key, canonical_person_key, canonical_team_key
 from utils.prop_plausibility import PlausibilityResult
 
@@ -21,6 +22,7 @@ _BASE = "https://site.api.espn.com/apis/site/v2/sports"
 _SPORT_PATHS = {
     "WNBA": "basketball/wnba",
     "NBA": "basketball/nba",
+    "NCAAM": "basketball/mens-college-basketball",
     "MLB": "baseball/mlb",
     "NFL": "football/nfl",
     "NCAAF": "football/college-football",
@@ -55,7 +57,8 @@ def refresh_final_stats_for_entries(entries: list[dict], lookback_days: int = 2)
             try:
                 final_rows = fetch_final_stats(sport, game_date)
                 rows.extend(final_rows)
-                rows.extend(fetch_missing_entry_dnp_stats(sport_entries, sport, game_date, final_rows))
+                if sport != "NCAAM":
+                    rows.extend(fetch_missing_entry_dnp_stats(sport_entries, sport, game_date, final_rows))
                 rows.extend(fetch_unplayed_entry_stats(sport_entries, sport, game_date))
             except RuntimeError as exc:
                 errors.append(f"{sport} {game_date.isoformat()}: {exc}")
@@ -156,6 +159,7 @@ def fetch_game_times(sport: str, game_date: date) -> list[dict]:
             "home_team": teams.get("home", ""),
             "away_team": teams.get("away", ""),
             "source": "espn",
+            "provider_event_id": str(event.get("id") or ""),
         })
     return rows
 
@@ -300,7 +304,9 @@ def find_game_outcome(prop: dict) -> dict | None:
     return None
 
 
-def fetch_final_stats(sport: str, game_date: date) -> list[dict]:
+def fetch_final_stats(
+    sport: str, game_date: date, *, record_diagnostics: bool = True, only_event_id: str | None = None,
+) -> list[dict]:
     sport_key = sport.upper()
     path = _SPORT_PATHS.get(sport_key)
     if path is None:
@@ -309,26 +315,88 @@ def fetch_final_stats(sport: str, game_date: date) -> list[dict]:
     scoreboard = _scoreboard(path, game_date)
     rows: list[dict] = []
     rejections: list[tuple[dict, PlausibilityResult, str]] = []
+    position_facts: list[dict] = []
     for event in scoreboard.get("events", []):
         competition = _first(event.get("competitions", []))
         status = (competition.get("status", {}) if competition else {}).get("type", {})
         if not status.get("completed"):
             continue
         event_id = event.get("id")
-        if not event_id:
+        if not event_id or (only_event_id is not None and str(event_id) != only_event_id):
             continue
         summary = _summary(path, event_id, cache_variant="final")
         event_rows = _parse_summary(summary, sport_key, game_date, rejections=rejections)
+        if sport_key == "NBA":
+            _attach_nba_team_opportunity(summary, event_rows, (competition.get("status") or {}).get("period"))
         season_type = _event_season_type(event)
+        if record_diagnostics and sport_key == "NBA" and season_type == "regular":
+            appearances = nba_position_box_score(summary)
+            if appearances:
+                position_facts.append({
+                    "sport": "NBA", "stat": "Points", "game": _matchup(summary),
+                    "evidence_type": "nba_position_box_score", "source_name": "ESPN",
+                    "source_url": f"https://www.espn.com/nba/boxscore/_/gameId/{event_id}",
+                    "ttl_minutes": 525600,
+                    "payload": {"game_id": str(event_id), "appearances": appearances},
+                })
         for row in event_rows:
             row["season_type"] = season_type
+            if sport_key in {"NBA", "NCAAM"}:
+                row["provider_event_id"] = str(event_id)
+                row["game_time"] = event.get("date") or competition.get("date") or ""
         rows.extend(event_rows)
-    if rejections:
+    if record_diagnostics and rejections:
         try:
             PlausibilityRejectionRepository.record_many(rejections)
         except Exception:
             _log.exception("Could not save ESPN NBA participation diagnostics for %s", game_date)
+    if position_facts:
+        try:
+            ResearchEvidenceRepository.record_many(position_facts)
+        except Exception:
+            _log.exception("Could not save ESPN NBA position evidence for %s", game_date)
     return rows
+
+
+def nba_position_box_score(summary: dict) -> list[dict]:
+    teams = (summary.get("boxscore") or {}).get("players") or []
+    ids = [str((group.get("team") or {}).get("id") or "") for group in teams]
+    if len(ids) != 2 or not all(ids) or ids[0] == ids[1]:
+        return []
+    rows = []
+    for index, team in enumerate(teams):
+        for group in team.get("statistics") or []:
+            labels = [str(label).upper() for label in group.get("labels") or group.get("names") or []]
+            if "MIN" not in labels or "PTS" not in labels:
+                continue
+            for row in group.get("athletes") or []:
+                # Only the position on the box-score row is game-specific.
+                position = row.get("position") or {}
+                label = position.get("abbreviation") if isinstance(position, dict) else position
+                position_group = {
+                    "PG": "G", "SG": "G", "G": "G", "SF": "F", "PF": "F", "F": "F", "C": "C",
+                }.get(str(label or "").upper())
+                player_id = str((row.get("athlete") or {}).get("id") or "")
+                if row.get("didNotPlay") or not player_id or not position_group:
+                    continue
+                values = row.get("stats") or []
+                try:
+                    minutes_text = str(values[labels.index("MIN")])
+                    if ":" in minutes_text:
+                        minutes_part, seconds_part = minutes_text.split(":", 1)
+                        seconds = int(seconds_part)
+                        if not 0 <= seconds < 60:
+                            continue
+                        minutes = int(minutes_part) + seconds / 60
+                    else:
+                        minutes = float(minutes_text)
+                    points = float(values[labels.index("PTS")])
+                except (IndexError, TypeError, ValueError):
+                    continue
+                if 0 < minutes <= 70 and 0 <= points <= 100 and points.is_integer():
+                    rows.append({"player_id": player_id, "defense_team_id": ids[1 - index],
+                                 "position_group": position_group, "points": points, "minutes": minutes})
+    return sorted(rows, key=lambda row: (row["defense_team_id"], row["player_id"], row["position_group"], row["minutes"], row["points"]))
 
 
 def _event_season_type(event: dict) -> str | None:
@@ -471,6 +539,8 @@ def fetch_live_stats(sport: str, game_date: date) -> list[dict]:
 def _scoreboard(path: str, game_date: date, ttl_seconds: int = 900) -> dict:
     dates = game_date.strftime("%Y%m%d")
     url = f"{_BASE}/{path}/scoreboard?dates={dates}"
+    if path == _SPORT_PATHS["NCAAM"]:
+        url += "&groups=50&limit=300"
     response = get_json(
         url,
         headers=_HEADERS,
@@ -505,7 +575,7 @@ def _parse_summary(
     summary: dict, sport: str, game_date: date, row_status: str = "played",
     *, rejections: list[tuple[dict, PlausibilityResult, str]] | None = None,
 ) -> list[dict]:
-    if sport in {"WNBA", "NBA"}:
+    if sport in {"WNBA", "NBA", "NCAAM"}:
         return _parse_basketball_summary(summary, sport, game_date, row_status=row_status, rejections=rejections)
     if sport == "MLB":
         return _parse_baseball_summary(summary, game_date, row_status=row_status)
@@ -533,6 +603,17 @@ def _parse_hockey_summary(summary: dict, game_date: date, row_status: str = "pla
                     player_rows = _hockey_dnp_rows(player, team, matchup, game_date)
                 else:
                     stats = _stats_by_label(labels, athlete_row.get("stats", []))
+                    # ESPN NHL labels SOG as shootoutGoals, not shots on goal.
+                    keys = group.get("keys") or []
+                    if "shootoutGoals" in keys:
+                        stats.pop("SOG", None)
+                    if "shotsTotal" in keys:
+                        index = keys.index("shotsTotal")
+                        values = athlete_row.get("stats") or []
+                        if index < len(values) and str(values[index]).strip().isdigit():
+                            stats["S"] = float(values[index])
+                        else:
+                            stats.pop("S", None)
                     player_rows = _hockey_stat_rows(
                         player, team, matchup, game_date, category, stats, row_status
                     )
@@ -563,10 +644,11 @@ def _hockey_stat_rows(
             "Goals": goals,
             "Assists": assists,
             "Points": goals + assists,
-            "Shots on Goal": stats.get("SOG", 0.0),
             "Blocked Shots": stats.get("BS", 0.0),
             "Hits": stats.get("HT", 0.0),
         }
+        if "S" in stats or "SOG" in stats:
+            values["Shots on Goal"] = stats["S"] if "S" in stats else stats["SOG"]
     return [_row(player, team, "NHL", stat, game, game_date, actual, status) for stat, actual in values.items()]
 
 
@@ -906,8 +988,30 @@ def _parse_basketball_summary(
                 player = athlete.get("displayName", "")
                 if not player:
                     continue
+                if sport == "NCAAM" and ("@" not in matchup or not team_abbr or not athlete.get("id")):
+                    continue
                 if athlete_row.get("didNotPlay"):
                     rows.extend(_with_athlete_identity(_dnp_rows(player, team_abbr, sport, matchup, game_date), athlete))
+                    continue
+                if sport == "NCAAM":
+                    raw = {str(label).upper(): str(value).strip()
+                           for label, value in zip(labels, athlete_row.get("stats", []), strict=False)}
+                    if (not all(raw.get(key, "").isascii() and raw[key].isdecimal()
+                                       for key in ("MIN", "PTS", "REB", "AST"))
+                            or int(raw["MIN"]) <= 0):
+                        continue
+                    points, rebounds, assists = (int(raw[key]) for key in ("PTS", "REB", "AST"))
+                    core = {
+                        "Points": points, "Rebounds": rebounds, "Assists": assists,
+                        "Points + Rebounds": points + rebounds,
+                        "Points + Assists": points + assists,
+                        "Rebounds + Assists": rebounds + assists,
+                        "Points + Rebounds + Assists": points + rebounds + assists,
+                    }
+                    rows.extend(_with_athlete_identity([
+                        _row(player, team_abbr, sport, stat, matchup, game_date, actual, row_status)
+                        for stat, actual in core.items()
+                    ], athlete))
                     continue
                 stats = _stats_by_label(labels, athlete_row.get("stats", []))
                 if sport == "NBA" and row_status == "played" and not any(value > 0 for value in stats.values()):
@@ -924,11 +1028,78 @@ def _parse_basketball_summary(
                             reason="NBA box score has no positive minutes or recorded stat; participation is unverified.",
                         ), "ESPN"))
                     continue
-                rows.extend(_with_athlete_identity(
+                athlete_rows = _with_athlete_identity(
                     _basketball_stat_rows(player, team_abbr, sport, matchup, game_date, stats, row_status),
                     athlete,
-                ))
+                )
+                if sport == "NBA" and row_status == "played" and stats.get("MIN", 0) > 0:
+                    opportunity = _nba_offensive_opportunity(labels, athlete_row.get("stats", []))
+                    if opportunity is not None:
+                        for row in athlete_rows:
+                            if row["stat"] in {"Points", "Rebounds", "Assists"}:
+                                row["offensive_opportunity"] = opportunity
+                rows.extend(athlete_rows)
     return rows
+
+
+def _attach_nba_team_opportunity(summary: dict, rows: list[dict], period: object) -> None:
+    totals = _nba_team_opportunity(summary, scoreboard_period=period)
+    by_abbr = {}
+    for group in (summary.get("boxscore") or {}).get("players") or []:
+        team = group.get("team") or {}
+        abbr = str(team.get("abbreviation") or "")
+        if abbr:
+            by_abbr[abbr] = totals.get(str(team.get("id") or "")) if abbr not in by_abbr else None
+    for row in rows:
+        team_totals = by_abbr.get(row.get("team"))
+        if "offensive_opportunity" in row and team_totals is not None:
+            row["team_offensive_opportunity"] = team_totals
+
+
+def _nba_team_opportunity(summary: dict, *, scoreboard_period: object = None) -> dict[str, dict]:
+    competitions = (summary.get("header") or {}).get("competitions") or []
+    period = (competitions[0].get("status") or {}).get("period") if len(competitions) == 1 else None
+    if period is None:
+        period = scoreboard_period
+    elif scoreboard_period is not None and period != scoreboard_period:
+        return {}
+    if type(period) is not int or not 4 <= period <= 8:
+        return {}
+    teams = (summary.get("boxscore") or {}).get("teams") or []
+    ids = [str((team.get("team") or {}).get("id") or "") for team in teams]
+    if len(ids) != 2 or not all(ids) or len(set(ids)) != 2:
+        return {}
+    result = {}
+    for team_id, team in zip(ids, teams, strict=True):
+        stats = {row.get("name"): row.get("displayValue") for row in team.get("statistics") or []}
+        totals = _nba_offensive_opportunity(
+            ["FG", "FT", "TO"],
+            [stats.get("fieldGoalsMade-fieldGoalsAttempted"),
+             stats.get("freeThrowsMade-freeThrowsAttempted"), stats.get("turnovers")],
+            max_value=200,
+        )
+        if totals is not None:
+            result[team_id] = {**totals, "team_id": team_id, "game_minutes": 48 + 5 * (period - 4)}
+    return result
+
+
+def _nba_offensive_opportunity(labels: list, values: list, *, max_value: int = 99) -> dict | None:
+    raw = {str(label).upper(): str(value).strip() for label, value in zip(labels, values, strict=False)}
+
+    def attempts(key: str) -> int | None:
+        parts = raw.get(key, "").replace("/", "-").split("-")
+        if len(parts) != 2 or not all(p.isascii() and p.isdecimal() and len(p) <= 3 for p in parts):
+            return None
+        made, attempted = map(int, parts)
+        return attempted if made <= attempted <= max_value else None
+
+    shots, free_throws = attempts("FG"), attempts("FT")
+    turnovers = raw.get("TO", "")
+    if shots is None or free_throws is None or not (
+        turnovers.isascii() and turnovers.isdecimal() and len(turnovers) <= 3 and int(turnovers) <= max_value
+    ):
+        return None
+    return {"field_goal_attempts": shots, "free_throw_attempts": free_throws, "turnovers": int(turnovers)}
 
 
 def _basketball_stat_rows(

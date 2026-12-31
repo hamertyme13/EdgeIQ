@@ -113,12 +113,14 @@ state.entryProps = [{player:'A'}];
 entryReviewState.lastEntryPayload = {props:[{player:'A'}], entry_mode:'real'};
 entryReviewState.analysisRequestId = 1;
 global.syncEntryPlatformFromProps = () => ['PrizePicks'];
-global.parsePayoutSchedule = () => [];
+global.readEntryPayoutSchedule = () => ({});
+global.entryPayoutValidationMessage = () => '';
 global.renderPlacementAudit = global.trackProductEvent = global.playCircuitSound = global.finishCircuitFeedback = () => {};
 global.money = value => `$${value}`;
 global.renderEntryProps = global.loadPending = global.loadDashboard = global.loadCommandCenter = () => {};
 global.confirm = () => true;
 $('entry-mode').value='real'; $('entry-wager').value='10'; $('entry-multiplier').value='3';
+global.reviewEntryIdentity = async () => [];
 eval(source.slice(source.indexOf('async function placeEntry('), source.indexOf('async function loadProviderSuggestions(')));
 (async () => {
   let finishCheck;
@@ -127,6 +129,7 @@ eval(source.slice(source.indexOf('async function placeEntry('), source.indexOf('
     ? new Promise(resolve => finishCheck=resolve)
     : (saves++, Promise.resolve({id:1,settlement_tracking:'verified'}));
   const first=placeEntry(button);
+  await Promise.resolve();
   entryReviewState.lastEntryPayload=null;
   entryReviewState.analysisRequestId++;
   state.entryProps=[{player:'B'}];
@@ -171,7 +174,8 @@ global.entryReviewState = state.entry.review;
 state.entryProps = [{player:'A'}];
 entryReviewState.lastEntryPayload = {props:[{player:'A'}], entry_mode:'real'};
 global.syncEntryPlatformFromProps = () => ['PrizePicks'];
-global.parsePayoutSchedule = () => [];
+global.readEntryPayoutSchedule = () => ({});
+global.entryPayoutValidationMessage = () => '';
 global.renderPlacementAudit = global.playCircuitSound = global.finishCircuitFeedback = () => {};
 global.chooseEntrySaveMode = async () => 'paid';
 let confirmations = 0;
@@ -181,6 +185,7 @@ global.api = path => path.endsWith('placement-check')
   ? Promise.resolve({ok:false, blocks:['Weak card'], warnings:[], tracking_override_allowed:true})
   : (saves++, Promise.resolve({id:1}));
 $('entry-mode').value='real'; $('entry-wager').value='10'; $('entry-multiplier').value='3';
+global.reviewEntryIdentity = async () => [];
 eval(source.slice(source.indexOf('async function placeEntry('), source.indexOf('async function loadProviderSuggestions(')));
 (async () => {
   assert.equal(await placeEntry({textContent:'Track Paid Entry'}), false);
@@ -243,7 +248,8 @@ const source = require('fs').readFileSync('web/static/app.js', 'utf8');
 global.entrySourcePlatforms = () => ['PrizePicks'];
 global.providerMaximumLegs = () => 6;
 global.sameEntryMarket = (left,right) => left.player === right.player && left.stat === right.stat && left.line === right.line;
-eval(source.slice(source.indexOf('function entryAnalysisValidationMessage('), source.indexOf('function parsePayoutSchedule(')));
+global.entryPayoutValidationMessage = () => '';
+eval(source.slice(source.indexOf('function entryAnalysisValidationMessage('), source.indexOf('function clearEntryPayoutQuote(')));
 const prop = {player:'A',sport:'WNBA',stat:'Points',line:12.5,direction:'Over'};
 const message = entryAnalysisValidationMessage({platform:'PrizePicks',props:[prop,{...prop,direction:'Under'}]});
 assert.match(message,/repeats a player, stat, and line/);
@@ -273,6 +279,7 @@ global.directionBadge = value => value;
 global.confidenceLabel = value => value == null ? 'Confidence unavailable' : `${value}% confidence`;
 global.pct = value => String(value);
 global.entryDirectionAllowed = () => true;
+global.plainMatchup = value => value;
 global.entrySourcePlatforms = () => ['PrizePicks'];
 global.syncMobileSlip = () => {};
 global.invalidateEntryReview = () => {};
@@ -286,6 +293,7 @@ global.document = {
     ? [{dataset:{saveProp:'0'}, addEventListener:(_event, handler) => {saveHandler=handler}}]
     : [],
 };
+global.syncEntryPayoutTiers = () => {};
 eval(source.slice(source.indexOf('function renderEntryProps()'), source.indexOf('function propFromForm()')));
 renderEntryProps();
 saveHandler();

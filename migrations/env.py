@@ -31,6 +31,8 @@ from repository.models.research_session_model import ResearchSessionModel  # noq
 from repository.models.settings_model import SettingsModel  # noqa: F401
 from repository.models.settlement_audit_model import SettlementAuditModel  # noqa: F401
 from repository.models.shadow_prediction_model import ShadowPredictionModel  # noqa: F401
+from repository.models.simlab_run_model import SimLabRunModel  # noqa: F401
+from repository.models.streak_model import StreakModel  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

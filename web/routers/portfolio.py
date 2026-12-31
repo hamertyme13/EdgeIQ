@@ -20,6 +20,7 @@ class PortfolioDependencies:
     save_bet: Callable[[BetPayload], dict]
     intelligence: Callable[[], dict]
     refresh_market: Callable[[], dict]
+    ledger: Callable[[int, int, int | None, str | None, str | None], dict] | None = None
 
 
 _deps_store: list[PortfolioDependencies] = []
@@ -64,6 +65,21 @@ def personal_edge(mode: str = "real") -> dict:
 def bets(limit: int = 100, entry_limit: int = 50, deps: DepsPortfolio = None) -> dict:  # type: ignore[assignment]
     _deps = deps if isinstance(deps, PortfolioDependencies) else get_deps()
     return _deps.bets(limit, entry_limit)
+
+
+@router.get("/api/ledger/settled")
+def settled_ledger(
+    limit: int = 20, offset: int = 0, entry_id: int | None = None,
+    mode: str | None = None, platform: str | None = None, deps: DepsPortfolio = None,  # type: ignore[assignment]
+) -> dict:
+    _deps = deps if isinstance(deps, PortfolioDependencies) else get_deps()
+    if _deps.ledger is None:
+        raise HTTPException(status_code=503, detail="The settled ledger is not ready.")
+    if (not 1 <= limit <= 100 or not 0 <= offset <= 100000
+            or (entry_id is not None and not 1 <= entry_id <= 2147483647)
+            or mode not in {None, "real", "paper"} or (platform and len(platform) > 50)):
+        raise HTTPException(status_code=400, detail="Check the entry ID, filters, and page size.")
+    return _deps.ledger(limit, offset, entry_id, mode, platform)
 
 
 @router.post("/api/bets")

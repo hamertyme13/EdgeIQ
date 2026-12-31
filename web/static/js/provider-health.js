@@ -84,15 +84,47 @@
       status.textContent = `Offers: ${status.textContent}`;
     }
 
+    function renderActorStatus(providers) {
+      const panel = $('apify-spending-status');
+      if (!panel?.querySelectorAll) return;
+      panel.innerHTML = providers.filter(p => p.actor_fallback).map(provider => {
+        const actor = provider.actor_fallback;
+        const message = actor.plan_limit_reached ? "Plan limit reached. Automatic runs are paused."
+          : actor.runs_paused ? "Runs temporarily paused." : "No plan-limit hold.";
+        return `<div class="suggestion compact-suggestion"><strong>${escapeHtml(provider.name)} · Apify</strong>
+          <p>${message} ${actor.last_success_at
+            ? `Last usable refresh: ${escapeHtml(formatDateTime(actor.last_success_at))} · ${Number(actor.last_success_count)} offers.`
+            : "No usable refresh found in the local cache."}</p>
+          ${actor.plan_limit_reached && !actor.runs_paused && actor.configured
+            ? `<button type="button" class="secondary" data-apify-retry="${escapeHtml(provider.name)}">Retry Apify</button>` : ""}</div>`;
+      }).join("");
+      panel.querySelectorAll('[data-apify-retry]').forEach(button => {
+        button.addEventListener('click', async () => {
+          const platform = button.dataset.apifyRetry;
+          if (!window.confirm(`Resume automatic Apify runs for ${platform} and refresh now? This may incur charges.`)) return;
+          button.disabled = true;
+          try {
+            await api(`/api/automation/start-provider-refresh?${new URLSearchParams({platform, retry_apify: "true"})}`, {method: "POST"});
+            button.textContent = "Refresh requested";
+          } catch (error) {
+            button.textContent = humanizeText(error.message);
+            button.disabled = false;
+          }
+        });
+      });
+    }
+
     async function loadProviderStatus() {
       const data = await api('/api/data-health?compact=true');
       const providers = sortProviderHealth(data.providers || []);
       state.providerHealth = { providers, summary: data.summary || {}, operations: data.operations || {} };
+      renderActorStatus(providers);
       renderTodayProviderStatus(providers, data.summary || {});
       renderGlobalHealthStrip(providers, data.summary || {}, data.operations || {});
     }
 
     async function loadDataHealth() {
+      if ($('apify-spending-status')?.querySelectorAll) await loadProviderStatus();
       const data = await api('/api/data-health');
       const providers = sortProviderHealth(data.providers || []);
       const summary = data.summary || {};

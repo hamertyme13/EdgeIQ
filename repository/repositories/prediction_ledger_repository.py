@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+from math import isfinite
 
+from analytics.card_outcome_audit import VERIFIED_SOURCES
 from analytics.edgeiq_model import MODEL_VERSION as LEGACY_MODEL_VERSION
 from analytics.model_version_evaluation import evaluate_model_versions
 from analytics.prediction_evidence import deduplicate_outcomes, independent_market_key, offer_key
@@ -60,10 +62,14 @@ class PredictionLedgerRepository:
         record = session.query(PredictionRecordModel).filter_by(entry_prop_id=prop.id).first()
         if record is None:
             return
+        # A regrade can change the result, but not when verified evidence first arrived.
+        if (record.settled_at is None and prop.final_result in {"Win", "Loss", "Push"}
+                and str(prop.final_source or "").strip().lower() in VERIFIED_SOURCES
+                and prop.actual is not None and isfinite(prop.actual)):
+            record.settled_at = utc_now()
         record.outcome = prop.final_result or ""
         record.actual = prop.actual
         record.outcome_source = prop.final_source or ""
-        record.settled_at = utc_now() if record.outcome else None
 
     @staticmethod
     def backfill_legacy_quarantine() -> int:

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 
 from models.stat_type import StatType
 
 _STAT_ALIASES: dict[StatType, tuple[str, ...]] = {
+    StatType.SHOTS_ON_GOAL: ("sog",),
     StatType.GAME_WINNER: ("winner", "moneyline", "game outcome", "match winner", "team to win"),
     StatType.PRA: (
         "pra",
@@ -14,7 +16,7 @@ _STAT_ALIASES: dict[StatType, tuple[str, ...]] = {
         "points rebounds assists",
         "points + rebounds + assists",
     ),
-    StatType.STEALS_BLOCKS: ("stls+blks", "stls blks", "blocks + steals", "blocks steals"),
+    StatType.STEALS_BLOCKS: ("stls+blks", "blks+stls", "stls blks", "blocks + steals", "blocks steals"),
     StatType.DOUBLE_DOUBLES: ("double double", "double-double"),
     StatType.TRIPLE_DOUBLES: ("triple double", "triple-double"),
     StatType.POINTS_REBOUNDS: (
@@ -58,6 +60,7 @@ _STAT_ALIASES: dict[StatType, tuple[str, ...]] = {
     StatType.RECEIVING_TDS: ("rec tds", "receiving touchdowns"),
     StatType.RUSH_RECEIVING_YARDS: (
         "rush+rec yards",
+        "rush+rec yds",
         "rush rec yards",
         "rushing + receiving yards",
         "rushing receiving yards",
@@ -79,12 +82,13 @@ _STAT_ALIASES: dict[StatType, tuple[str, ...]] = {
     StatType.TWO_POINTERS_MADE: ("2pt made", "2pm"),
     StatType.OFFENSIVE_REBOUNDS: ("oreb", "off rebounds"),
     StatType.DEFENSIVE_REBOUNDS: ("dreb", "def rebounds"),
-    StatType.PASS_RUSH_YARDS: ("pass+rush yards", "passing + rushing yards", "passing rushing yards"),
+    StatType.PASS_RUSH_YARDS: ("pass+rush yards", "pass+rush yds", "passing + rushing yards", "passing rushing yards"),
     StatType.PASS_RUSH_TDS: ("pass+rush tds", "passing + rushing touchdowns", "passing rushing touchdowns"),
     StatType.SOLO_TACKLES: ("solo", "solo tackles"),
     StatType.ASSISTED_TACKLES: ("tackle assists", "assisted tackles"),
     StatType.TACKLES: (
         "tackles + assists",
+        "tackles+ast",
         "tackles assists",
         "total tackles",
         "combined tackles",
@@ -108,6 +112,43 @@ _STAT_ALIASES: dict[StatType, tuple[str, ...]] = {
 }
 
 
+@lru_cache(maxsize=1)
+def _request_stat_patterns():
+    names = {stat.value.casefold(): stat for stat in StatType}
+    for stat, aliases in _STAT_ALIASES.items():
+        for alias in aliases:
+            if alias not in {"pa", "pr", "ra", "int", "ab", "tb"}:
+                names.setdefault(alias, stat)
+    names.update({"pts": StatType.POINTS, "rebs": StatType.REBOUNDS, "asts": StatType.ASSISTS})
+    patterns = []
+    for name, stat in sorted(names.items(), key=lambda pair: len(pair[0]), reverse=True):
+        parts = re.split(r"\s*\+\s*", name)
+        pattern = r"\s*\+\s*".join(re.escape(part).replace(r"\ ", r"[\s_-]+") for part in parts)
+        patterns.append((re.compile(rf"(?<!\w){pattern}(?!\w)", re.I), stat))
+    return patterns
+
+
+def requested_stat_labels(message: str, sport: str | None = None) -> list[str]:
+    """Match complete markets first. A conjunction between picks is not a combined line."""
+    matches = []
+    remaining = re.sub(r"\bpass\s*\+\s*rush\s*\+\s*rec\s+tds\b",
+                       lambda match: " " * len(match.group()), message, flags=re.I)
+    if remaining != message:
+        matches.append((0, "Pass + Rush + Rec TDs"))
+    for pattern, stat in _request_stat_patterns():
+        for match in pattern.finditer(remaining):
+            matches.append((match.start(), stat.value))
+        remaining = pattern.sub(lambda match: " " * len(match.group()), remaining)
+    if sport in {"NBA", "WNBA", "NCAAM", "NCAAW"}:
+        for m in re.finditer(r"\b(PA|PR|RA)\b", remaining, re.I):
+            matches.append((m.start(), canonical_stat_label(m.group())))
+    elif sport == "MLB":
+        for m in re.finditer(r"\b(PA|AB|TB)\b", remaining, re.I):
+            matches.append((m.start(), StatType.PLATE_APPEARANCES.value if m.group().lower() == "pa"
+                            else canonical_stat_label(m.group())))
+    return list(dict.fromkeys(label for _, label in sorted(matches)))
+
+
 def stat_type_from_text(value: object, default: StatType = StatType.POINTS) -> StatType:
     return _matched_stat_type(value) or default
 
@@ -124,7 +165,7 @@ def stat_alias_labels(value: object) -> list[str]:
         return [label] if label else []
 
     labels = {stat.value}
-    labels.update(alias.upper() if alias in {"pra"} else alias for alias in _STAT_ALIASES.get(stat, ()))
+    labels.update(alias.upper() if alias in {"pra", "sog"} else alias for alias in _STAT_ALIASES.get(stat, ()))
     labels.update(alias.title() for alias in _STAT_ALIASES.get(stat, ()))
     return sorted(labels)
 
@@ -147,12 +188,12 @@ def _matched_stat_type_text(raw_value: str) -> StatType | None:
         if text == _stat_text(stat.value):
             return stat
 
+    if "+" in raw_value:
+        return next((stat for alias, stat in _alias_candidates() if alias == text), None)
+
     for alias_text, stat in _alias_candidates():
         if _alias_matches(text, alias_text):
             return stat
-
-    if "+" in raw_value:
-        return None
 
     if "pitcher" in text and ("strikeout" in text or text == "ks"):
         return StatType.PITCHER_STRIKEOUTS
@@ -220,5 +261,5 @@ def _stat_text(value: object) -> str:
         .lower()
         .replace("-", " ")
         .replace("_", " ")
-        .replace(" + ", "+")
+        .replace(" +", "+").replace("+ ", "+")
     )

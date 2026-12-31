@@ -18,6 +18,41 @@ _SPORT_PREFIX = {
 }
 
 
+def fetch_nba_starting_positions(game_id: int) -> list[dict]:
+    """Read one game's actual starters; never use the nested roster position."""
+    if game_id <= 0:
+        raise ValueError("A positive BALLDONTLIE game ID is required.")
+    headers = _headers()
+    if not headers.get("Authorization"):
+        raise RuntimeError("BALLDONTLIE is not configured.")
+    payload = get_json(
+        f"{_BASE}/nba/v1/lineups?game_ids={game_id}&per_page=100",
+        headers=headers, timeout=10, ttl_seconds=3600,
+    ).data
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise RuntimeError("BALLDONTLIE returned an unexpected lineup response.")
+    if (payload.get("meta") or {}).get("next_cursor"):
+        raise RuntimeError("BALLDONTLIE returned an incomplete single-game lineup.")
+    positions = {"PG": "G", "SG": "G", "G": "G", "SF": "F", "PF": "F", "F": "F", "C": "C"}
+    starters: dict[int, dict] = {}
+    conflicts: set[int] = set()
+    for row in payload["data"]:
+        if not isinstance(row, dict) or row.get("game_id") != game_id or row.get("starter") is not True:
+            continue
+        player = row.get("player") or {}
+        team = row.get("team") or {}
+        player_id = player.get("id")
+        team_id = team.get("id")
+        group = positions.get(str(row.get("position") or "").strip().upper())
+        if type(player_id) is not int or player_id <= 0 or type(team_id) is not int or team_id <= 0 or not group:
+            continue
+        evidence = {"game_id": game_id, "player_id": player_id, "team_id": team_id, "position_group": group}
+        if player_id in starters and starters[player_id] != evidence:
+            conflicts.add(player_id)
+        starters[player_id] = evidence
+    return [starters[key] for key in sorted(starters.keys() - conflicts)]
+
+
 def fetch_props(sport: str | None = None) -> list[dict]:
     url = os.getenv("BALLDONTLIE_PROPS_URL", "").strip()
     if not url:

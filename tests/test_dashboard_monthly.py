@@ -4,6 +4,29 @@ from models.bet import Bet
 from services.dashboard import _month_key, monthly_dashboard_performance, monthly_entry_outcomes, monthly_profit_log
 
 
+def test_standard_lines_only_count_recommendations_by_placement_month():
+    hit = {"player": "A", "sport": "NBA", "stat": "Points", "line": 10.5, "direction": "Over",
+           "game": "ATL @ DEN", "game_time": "2026-11-01T03:30:00Z", "actual": 12,
+           "line_offer_type": "standard", "final_result": "Win", "final_source": "espn"}
+    miss = {**hit, "player": "B", "final_result": "Loss", "actual": 8}
+    card = {"placed_at": "2026-11-01T03:00:00Z", "settled_at": "2026-11-02T00:00:00Z",
+            "status": "Settled", "entry_mode": "paper", "recommended_by_app": True,
+            "result": "Loss", "wager": 1, "profit": 0, "props": [hit, miss]}
+    rows = [
+        card, {**card, "result": "Win", "props": [hit, {**miss, "line_offer_type": "goblin"}]},
+        {**card, "entry_mode": "real", "result": "Win", "props": [hit, {**hit, "player": "C"}]},
+        {**card, "recommended_by_app": False, "props": [{**miss, "player": "D"}]},
+        {**card, "status": "Pending", "props": [{**hit, "player": "E", "final_source": "unmatched"}]},
+    ]
+    report = monthly_dashboard_performance([], rows, "2026-10")["recommendation_accuracy"]["standard_lines"]
+    assert report["paper"]["props"] == {"wins": 1, "losses": 1, "conflicts": 0}
+    assert report["paper"]["cards"] == {"wins": 0, "losses": 1, "pending": 1, "pushes": 0, "mixed_excluded": 1}
+    assert report["paid"]["props"]["wins"] == 2
+    assert report["paid"]["cards"]["wins"] == 1
+    later = monthly_dashboard_performance([], rows, "2026-11")["recommendation_accuracy"]["standard_lines"]
+    assert later["paid"]["cards"]["wins"] == 0
+
+
 def test_monthly_outcomes_separates_cards_legs_and_unresolved_evidence():
     win = {"final_result": "Win", "final_source": "espn"}
     loss = {"final_result": "Loss", "final_source": "espn"}

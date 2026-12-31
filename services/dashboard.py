@@ -170,7 +170,13 @@ def monthly_dashboard_performance(bets: list, entries: list[dict], month: str | 
         "paper": entry_stats.get("paper", {}),
         "recommendation_accuracy": {
             **entry_stats.get("recommendation_accuracy", {}),
-            **{key: placed_accuracy[key] for key in ("high_edgeiq_score", "high_score_by_version", "high_score_out_of_scale")},
+            "standard_lines": placed_accuracy["standard_lines"],
+            **{key: placed_accuracy[key] for key in (
+                "high_edgeiq_score", "high_score_by_version", "high_score_out_of_scale",
+                "recommendations", "calibration_samples", "builder_cards", "reviewed_high_recommendations",
+                "reviewed_high_samples", "recommendation_standard_lines", "sample_standard_lines",
+                "recommendation_outcomes",
+            )},
         },
         "current_streak": timeline["current_streak"],
         "max_drawdown": timeline["max_drawdown"],

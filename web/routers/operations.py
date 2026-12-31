@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from data.providers import draftkings_pick6, sleeper_apify, underdog_apify
+from data.providers.apify_guard import actor_runs_paused, limit_path
 from web.schemas import (
     AlertDeliveryPayload,
     AlertDeliveryTestPayload,
@@ -137,9 +140,20 @@ def start_daily_refresh(deps: DepsOps = None) -> dict:  # type: ignore[assignmen
 def start_provider_refresh(
     platform: str = "PrizePicks",
     sport: str = "All Sports",
+    retry_apify: bool = False,
     deps: DepsOps = None,  # type: ignore[assignment]
 ) -> dict:
     _deps = deps if isinstance(deps, OperationsDependencies) else get_deps()
+    if retry_apify:
+        actor = {"Underdog": underdog_apify, "Sleeper": sleeper_apify,
+                 "DraftKings Pick6": draftkings_pick6}.get(platform)
+        if os.getenv("EDGEIQ_DESKTOP_INSTANCE") != "1" or not actor or not actor.configured():
+            raise HTTPException(403, "This actor cannot be restarted here.")
+        if actor_runs_paused():
+            raise HTTPException(409, "Apify calls are temporarily paused. No run was started.")
+        if not limit_path(actor.CACHE_PATH).exists():
+            raise HTTPException(409, "There is no plan-limit hold to clear.")
+        limit_path(actor.CACHE_PATH).unlink(missing_ok=True)
     return _deps.start_provider_refresh(platform, sport)
 
 

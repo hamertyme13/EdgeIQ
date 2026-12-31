@@ -35,7 +35,7 @@ global.escapeHtml = String;
 eval(source.slice(source.indexOf('function suggestionKellyBlock('), source.indexOf('function confidenceMoveNotes(')));
 const scenario = {stake: 10, available_bankroll: 500, modeled_probability: 40,
                   assumed_multiplier: 3, message: 'Not paid clearance.'};
-assert.match(suggestionKellyBlock({kelly_scenario: scenario}), /estimate \$10.*\$500 available.*assumed 3×/);
+assert.match(suggestionKellyBlock({kelly_scenario: scenario}), /estimate \$10.*\$500 in available funds.*assumed payout of 3 times the stake/);
 assert.match(suggestionKellyBlock({kelly_scenario: {...scenario, stake: 0}}), /estimate \$0/);
 assert.match(suggestionKellyBlock({kelly_scenario: {...scenario, stake: null}}), /estimate unavailable/);
 assert.equal(quotedQuarterKelly(151.99, 3.0398, 0.4, 3), 3.03);

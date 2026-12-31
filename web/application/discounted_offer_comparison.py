@@ -39,6 +39,25 @@ def _forecast(row: dict) -> PropForecast | None:
         return None
 
 
+def calibrated_line_forecast(prop: dict, line: float, direction: str, calibration_rows: list[dict]) -> dict | None:
+    """Price a second threshold using the original distribution, without refitting the player."""
+    forecast = _forecast(prop)
+    if not forecast:
+        return None
+    raw = forecast_probability_at_line(forecast, line, direction, str(prop.get("stat") or ""))
+    if raw is None:
+        return None
+    return calibrate_probability(
+        raw / 100.0,
+        sport=str(prop.get("sport") or prop.get("league") or ""),
+        stat=str(prop.get("stat") or ""),
+        provider=str(prop.get("platform") or ""),
+        direction=direction,
+        projection_source=str(prop.get("projection_source") or forecast.source),
+        rows=calibration_rows,
+    )
+
+
 def attach_discounted_options(
     recommendations: list[dict], offers: list[dict], calibration_rows: list[dict],
 ) -> None:
@@ -72,22 +91,8 @@ def attach_discounted_options(
         if not candidates:
             continue
         alternate, discounted_line = min(candidates, key=lambda candidate: abs(candidate[1] - standard_line))
-        probability = None
-        forecast = _forecast(prop)
-        if forecast:
-            raw_probability = forecast_probability_at_line(
-                forecast, discounted_line, direction, str(prop.get("stat") or ""),
-            )
-            if raw_probability is not None:
-                calibrated = calibrate_probability(
-                    raw_probability / 100.0,
-                    sport=str(prop.get("sport") or prop.get("league") or ""),
-                    stat=str(prop.get("stat") or ""),
-                    provider="PrizePicks", direction=direction,
-                    projection_source=str(prop.get("projection_source") or forecast.source),
-                    rows=calibration_rows,
-                )
-                probability = calibrated["probability"]
+        calibrated = calibrated_line_forecast(prop, discounted_line, direction, calibration_rows)
+        probability = calibrated["probability"] if calibrated else None
         prop["discounted_option"] = {
             "line": discounted_line,
             "direction": direction,

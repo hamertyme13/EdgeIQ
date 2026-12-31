@@ -2,15 +2,32 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated
+from decimal import Decimal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
 
 from web.application.entry_creation_service import EntryCreationError
+from web.application.prizepicks_quote_service import confirm_legacy_power_quote
 from web.schemas import EntryPayload, ShareSlipPayload
 
 router = APIRouter(tags=["entries"])
+
+
+class LegacyPowerQuoteConfirmation(BaseModel):
+    multiplier: Decimal = Field(gt=1)
+    promotion: Literal["unknown", "none", "applied"] = "unknown"
+    receipt_confirmed: Literal[True]
+
+
+@router.post("/api/entries/{entry_id}/confirm-prizepicks-quote")
+def confirm_prizepicks_quote(entry_id: int, payload: LegacyPowerQuoteConfirmation) -> dict:
+    try:
+        return confirm_legacy_power_quote(entry_id, payload.multiplier, payload.promotion)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @dataclass(frozen=True)

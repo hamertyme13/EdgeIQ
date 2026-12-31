@@ -30,12 +30,19 @@ def parlay_chat_payload(
     ai_response: Callable[[str, list[dict], dict], tuple[str | None, str | None, str, str]],
     local_model_version: str,
     local_model_card: Callable[[list[dict]], dict],
+    preview_3x: Callable[[list], list[dict]] | None = None,
 ) -> dict:
     request = parse_request(payload.message, payload.sport)
+    if payload.try_balanced and request.get("risk_profile") == "safe":
+        request["risk_profile"] = "balanced"
     if payload.leg_count is not None:
         request["leg_count"] = payload.leg_count
     request["game_keys"] = sorted({key.strip() for key in payload.game_keys if key.strip()})
     request["standard_only"] = payload.standard_only or request.get("standard_only", False)
+    if payload.positive_ev_3x:
+        request.update(positive_ev_3x=True, standard_only=True)
+        if not request.get("sport"):
+            request.update(sport="NBA", sport_label="NBA")
     request["locked_picks"] = list(dict.fromkeys(payload.locked_picks))
     request["replaced_picks"] = list(dict.fromkeys(payload.replaced_picks))
     revising = bool(request["locked_picks"] or request["replaced_picks"])
@@ -45,6 +52,10 @@ def parlay_chat_payload(
                 "ai_enabled": False, "model": local_model_version, "search": {"requires_game_selection": True}}
     requested_size = request["leg_count"]
     maximum = maximum_entry_legs(payload.platform)
+    if payload.positive_ev_3x and (payload.platform, request["sport"], requested_size) != ("PrizePicks", "NBA", 2):
+        return {"request": request, "suggestion": None, "alternatives": [],
+                "message": "The 3× filter requires a two-pick NBA card on PrizePicks.",
+                "ai_enabled": False, "model": local_model_version, "search": {"invalid_request": True}}
     if request.get("direction_conflict") or not 2 <= requested_size <= maximum:
         message = "Choose only Overs or only Unders, not both." if request.get("direction_conflict") else (
             f"{payload.platform} supports 2 to {maximum} legs. Choose a card size in that range."
@@ -52,33 +63,48 @@ def parlay_chat_payload(
         return {"request": request, "suggestion": None, "alternatives": [], "message": message,
                 "ai_enabled": False, "model": local_model_version, "search": {"invalid_request": True}}
     suggestions, search = find_suggestions(payload.platform, request)
-    if not suggestions and not (revising or request.get("confirmed_only") or request["game_keys"] or request["standard_only"]):
-        suggestions, search = find_suggestions(
-            payload.platform,
-            {**request, "risk_profile": "balanced"},
-            relaxed=True,
+    if payload.positive_ev_3x:
+        if preview_3x is None:
+            raise ValueError("Card preview unavailable")
+        qualified = []
+        for suggestion, result in zip(suggestions, preview_3x(suggestions), strict=True):
+            if result["expected_value"] > 0 and result["all_hit_probability"] > 100 / 3:
+                qualified.append((suggestion, result))
+        qualified.sort(key=lambda pair: pair[1]["expected_value"], reverse=True)
+        search.update(checked_cards=len(suggestions), positive_cards=len(qualified))
+        serialized = [{**serialize_suggestion(item), "preview_3x": result} for item, result in qualified[:5]]
+    else:
+        serialized = [serialize_suggestion(suggestion) for suggestion in suggestions]
+    # The assistant explains the highest EV card, but cannot reorder the shortlist.
+    local_message, local_pick = local_response(serialized[:1] if payload.positive_ev_3x else serialized, request)
+    selected = serialized[0] if serialized else None
+    if local_pick and not payload.positive_ev_3x:
+        selected = local_pick.suggestion
+    ai_text, ai_error, ai_provider, ai_model = None, None, "", ""
+    if selected:
+        ai_text, ai_error, ai_provider, ai_model = ai_response(
+            payload.message, [selected], request,
         )
-    serialized = [serialize_suggestion(suggestion) for suggestion in suggestions]
-    local_message, local_pick = local_response(serialized, request)
-    selected = local_pick.suggestion if local_pick else (serialized[0] if serialized else None)
-    ai_text, ai_error, ai_provider, ai_model = ai_response(
-        payload.message,
-        [selected] if selected else [],
-        request,
-    )
     no_match = (
         "No card met these filters. "
         + ("Add a selected game or reduce the card size. " if request["game_keys"] else "Try fewer legs. ")
         + ("Standard lines only was kept. " if request["standard_only"] else "")
         + ("Only confirmed offers were considered." if request.get("confirmed_only") else "Refresh the selected provider for newer offers.")
     )
-    if revising:
+    if payload.positive_ev_3x:
+        no_match = (f"No qualifying card at 3×. Checked {len(suggestions)} eligible pairs. "
+                    "Both picks must hit more than one-third of the time to beat break-even.")
+    elif revising:
         no_match = "No revision fit. A kept pick may no longer be available or may conflict with the filters. Your previous card was not changed."
+    elif not selected and request.get("risk_profile") == "safe":
+        search = {**search, "can_try_balanced": True}
+        no_match = ("No card met the conservative filters. Try fewer legs, or search balanced cards "
+                    "with the same sport, games, direction, line type and card size.")
     return {
         "message": ai_text or (local_message if selected else no_match),
         "suggestion": selected,
         "candidates": serialized,
-        "alternatives": [candidate for candidate in serialized if candidate is not selected][:3],
+        "alternatives": [candidate for candidate in serialized if candidate is not selected][:4 if payload.positive_ev_3x else 3],
         "ai_enabled": ai_text is not None,
         "model": ai_model if ai_text else local_model_version,
         "ai_provider": ai_provider if ai_text else "EdgeIQ Local",

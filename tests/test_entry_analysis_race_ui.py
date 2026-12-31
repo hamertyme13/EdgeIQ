@@ -27,6 +27,8 @@ global.entryAnalysisValidationMessage = () => '';
 global.trackProductEvent = global.renderEntryProps = global.syncEntryActionLabels = () => {};
 let rendered = null;
 global.renderAnalysis = data => rendered = data;
+global.reviewEntryIdentity = async () => [];
+global.recordComparison = () => {};
 global.renderEntryPropsFromAnalyzed = (props, invalidateReview) => {
   assert.equal(invalidateReview, false);
   entryReviewState.lastAnalysis=null;

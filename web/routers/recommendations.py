@@ -24,7 +24,7 @@ class RecommendationDependencies:
     auto_paper: Callable[[AutoPaperCalibrationPayload], dict]
     start_auto_paper: Callable[[AutoPaperCalibrationPayload], dict]
     paper_calibration_status: Callable[[], dict]
-    entry_suggestions: Callable[[str, str, int, set[str], str, str, str, float, str], dict]
+    entry_suggestions: Callable[[str, str, int, set[str], str, str, str, float, str, str], dict]
     generator_games: Callable[[str, str, str, str, str], dict]
     builder_offers: Callable[[str, str, str], dict]
     confirmed_suggestions: Callable[[str, str], dict]
@@ -148,10 +148,11 @@ def entry_suggestions(
     line_mode: str = "standard",
     min_leg_confidence: float = 0,
     stat: str = "",
+    briefing_id: str = "",
 ) -> dict:
     _deps = deps if isinstance(deps, RecommendationDependencies) else get_deps()
     avoid_prop_keys = {key for key in avoid.split(",") if key}
-    return _request(lambda: _deps.entry_suggestions(sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode, min_leg_confidence, stat))
+    return _request(lambda: _deps.entry_suggestions(sport, platform, leg_count, avoid_prop_keys, direction, game_key, line_mode, min_leg_confidence, stat, briefing_id))
 
 
 @router.get("/api/entries/generator-games")

@@ -132,6 +132,25 @@ def test_prizepicks_points_generator_keeps_standard_lines_with_adjusted_prices()
     assert not card["release_status"]["ok"]
 
 
+def test_generator_ranks_after_review_and_keeps_ties_stable():
+    rows = [{"platform": "PrizePicks", "league": "NBA", "stat": "Points", "line": 12.5, "player": name}
+            for name in "ABCDE"]
+    def review(i):
+        return {"rank": i + 1, "ranking_score": 100 - i, "score": [40, 80, 80, 99][i],
+                "review_status": "unavailable" if i == 3 else "complete",
+                "entry": {"props": rows[i:i + 2]}}
+
+    result = entry_suggestions_payload(
+        "NBA", "PrizePicks", 2, canonical_platform=lambda value: value, entry_platforms={"PrizePicks"},
+        cached_briefing=lambda *_: {}, fetch_props=lambda *_: rows,
+        props_by_platform=lambda _, props: [("PrizePicks", props)],
+        mixed_risk=lambda *_: [], suggest=lambda *a, **kw: list(range(4)), serialize_suggestion=review,
+    )
+    cards = result["suggestions"]
+    assert [card["rank"] for card in cards] == [1, 2, 3, 4]
+    assert [card["entry"]["props"][0]["player"] for card in cards] == list("BCAD")
+
+
 def test_generator_counts_unique_players_on_cards_that_clear_completed_review() -> None:
     props = [
         {"platform": "PrizePicks", "league": "NBA", "game": "ATL @ DEN",

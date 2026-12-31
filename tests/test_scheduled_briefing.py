@@ -174,7 +174,7 @@ def test_maintenance_queues_only_one_due_job_per_tick(monkeypatch):
 
 @pytest.mark.parametrize("scan_status,marked", [("ready", True), ("failed", False)])
 def test_scheduled_briefing_uses_preferences_and_retries_failure(monkeypatch, scan_status, marked):
-    settings = {}
+    settings = {"daily_scheduler_run:paper_streaks": "2099-01-01T00:00:00Z"}
     observed = []
     monkeypatch.setattr(web_app, "_refresh_schedule_payload", lambda: {
         "schedule": {"enabled": True, "daily_briefing": "00:00"},
@@ -306,7 +306,7 @@ def test_heavy_maintenance_retries_less_often_than_result_checks():
 
 
 def test_nba_shadow_settlement_runs_on_its_own_interval(monkeypatch):
-    settings = {}
+    settings = {"daily_scheduler_run:paper_streaks": "2099-01-01T00:00:00Z"}
     calls = []
     monkeypatch.setattr(web_app, "_refresh_schedule_payload", lambda: {
         "schedule": {"enabled": True, "nba_points_shadow_settlement": "*/60"},

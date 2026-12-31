@@ -47,7 +47,12 @@ class LineHistoryRepository:
             # three independent IN clauses while preserving the same matches.
             for offset in range(0, len(triples), 250):
                 rows.extend(
-                    session.query(PropLineHistoryModel)
+                    session.query(
+                        PropLineHistoryModel.id, PropLineHistoryModel.player, PropLineHistoryModel.stat,
+                        PropLineHistoryModel.platform, PropLineHistoryModel.line, PropLineHistoryModel.game,
+                        PropLineHistoryModel.game_time, PropLineHistoryModel.line_offer_type,
+                        PropLineHistoryModel.recorded_at,
+                    )
                     .filter(
                         tuple_(
                             PropLineHistoryModel.player,

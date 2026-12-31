@@ -6,6 +6,16 @@ from models.platform import Platform
 from services.offer_snapshot import offer_fingerprint
 
 
+def test_exhaustive_pairs_keep_all_eligible_markets_without_duplicate_players():
+    rows = [{"player": f"Player {i}", "team": f"T{i}", "league": "NBA", "stat": "Points",
+             "line": 10.5, "projection": 13, "direction": "Over"} for i in range(60)]
+    rows.extend([{**rows[0], "stat": "Assists"}, rows[0].copy(),
+                 {**rows[1], "stat": "Rebounds", "allowed_directions": ["Under"]}])
+    cards = suggest_entries(rows, "NBA", Platform.PRIZEPICKS, exhaustive_pairs=True)
+    assert len(cards) == 60 * 59 // 2 + 59
+    assert all(len({prop.player.name for prop in card.entry.props}) == 2 for card in cards)
+
+
 def test_minimum_leg_confidence_uses_feedback_adjusted_probability(monkeypatch):
     original = suggestions_module._props_from_feed
     monkeypatch.setattr(suggestions_module, "_props_from_feed", lambda row, *args, **kwargs: [

@@ -18,6 +18,7 @@ initialize_database()
 
 @pytest.fixture(autouse=True)
 def disable_billable_actor_runs(monkeypatch):
+    monkeypatch.delenv("PARLAY_API_KEY", raising=False)
     monkeypatch.delenv("EDGEIQ_SLEEPER_APIFY_ENABLED", raising=False)
     monkeypatch.delenv("EDGEIQ_UNDERDOG_APIFY_ENABLED", raising=False)
 

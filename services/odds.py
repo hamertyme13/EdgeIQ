@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from config import SPORT
-from data.providers.cache import get_json
+from data.providers.cache import CachedResponse, get_json, read_cached_json
 from services.betting import implied_probability
 from services.offer_snapshot import parsed_utc
 from utils.entity_normalization import canonical_person_key
@@ -247,25 +247,9 @@ def get_player_prop_consensus(
             configured=True,
             reason="The matchup and scheduled start could not be matched to one current sportsbook event.",
         )
-    bookmakers = _prop_bookmakers()
-    query = urlencode({
-        "apiKey": api_key,
-        "bookmakers": ",".join(bookmakers),
-        "markets": market_key,
-        "oddsFormat": "american",
-        "dateFormat": "iso",
-        "includeMultipliers": "true",
-    })
     event_id = str(event.get("id") or "")
-    url = f"{BASE_URL}/{sport_key}/events/{event_id}/odds?{query}"
-    cache_query = urlencode({
-        "bookmakers": ",".join(bookmakers),
-        "markets": market_key,
-        "oddsFormat": "american",
-        "dateFormat": "iso",
-        "includeMultipliers": "true",
-    })
-    cache_key = f"{BASE_URL}/{sport_key}/events/{event_id}/odds?{cache_query}"
+    cache_key = _player_prop_cache_key(sport_key, event_id, market_key)
+    url = f"{cache_key}&{urlencode({'apiKey': api_key})}"
     try:
         response = _interactive_json(
             url,
@@ -301,6 +285,31 @@ def get_player_prop_consensus(
         stale=response.stale,
         age_seconds=response.age_seconds,
     )
+
+
+def _player_prop_cache_key(sport_key: str, event_id: str, market_key: str) -> str:
+    query = urlencode({
+        "bookmakers": ",".join(_prop_bookmakers()), "markets": market_key, "oddsFormat": "american",
+        "dateFormat": "iso", "includeMultipliers": "true",
+    })
+    return f"{BASE_URL}/{sport_key}/events/{event_id}/odds?{query}"
+
+
+def cached_player_prop_event(
+    sport: str, matchup: str, stat: str, *, game_time: str,
+) -> CachedResponse | None:
+    """Reuse the exact provider event cache without fetching a schedule or odds."""
+    sport_key = SPORT_KEYS.get(sport.upper())
+    market = prop_market_key(stat)
+    if not sport_key or not market or not game_time:
+        return None
+    schedule = read_cached_json(f"{BASE_URL}/{sport_key}/events?dateFormat=iso")
+    if schedule is None or not isinstance(schedule.data, list):
+        return None
+    event = find_event(matchup, sport, schedule.data, game_time=game_time)
+    if not event or not event.get("id"):
+        return None
+    return read_cached_json(_player_prop_cache_key(sport_key, str(event["id"]), market))
 
 
 def prop_market_key(stat: object) -> str:

@@ -40,6 +40,27 @@ def test_discounted_comparison_uses_closest_favorable_offer_without_changing_sta
     assert 0 < standard["discounted_option"]["probability"] <= 65
 
 
+def test_simlab_reuses_standard_forecast_and_matches_discounted_repricing():
+    from copy import deepcopy
+
+    from web.application.simlab_line_test import line_tests
+
+    standard = _standard()
+    standard["forecast_snapshot"]["calibration"] = {"probability": 61, "raw_probability": 54}
+    original = deepcopy(standard)
+    offers = [_discount(16.5), _discount(18.5), _discount(18.5), _discount(22.5)]
+    comparison, = line_tests([standard], offers, [])
+    assert standard == original
+    assert comparison["standard"]["forecast"]["probability"] == 61
+    attach_discounted_options([standard], offers, [])
+    assert [r["line"] for r in comparison["discounted_lines"]] == [18.5, 16.5]
+    assert comparison["discounted_lines"][0]["forecast"]["probability"] == standard["discounted_option"]["probability"]
+    original["forecast_snapshot"]["source"] = "market_prior_only"
+    unavailable, = line_tests([original], offers, [])
+    assert unavailable["standard"]["forecast"] is None
+    assert all(row["forecast"] is None for row in unavailable["discounted_lines"])
+
+
 def test_discounted_comparison_never_borrows_another_game_or_unsupported_side() -> None:
     standard = _standard()
     attach_discounted_options([standard], [

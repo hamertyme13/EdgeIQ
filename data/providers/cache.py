@@ -41,6 +41,11 @@ class CachedResponse:
     verified_at: str = ""
 
 
+def read_cached_json(cache_key: str) -> CachedResponse | None:
+    """Read a provider snapshot without allowing network fallback."""
+    return _read_cache(_cache_path(cache_key))
+
+
 def get_json(
     url: str,
     *,

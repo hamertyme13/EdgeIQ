@@ -136,3 +136,18 @@ def test_market_disagreement_command_uses_validated_cached_evidence():
 
 def test_unrecognized_question_keeps_existing_copilot_path():
     assert plan_command(CopilotQueryPayload(question="Research this player's recent minutes")) is None
+def test_explicit_market_filters_are_routed_without_a_model():
+    from web.application.copilot_commands import plan_command
+    from web.schemas import CopilotQueryPayload
+
+    plan = plan_command(CopilotQueryPayload(
+        question="Show fresh NBA props with low fragility above 60 percent calibrated probability and at least 100 samples"
+    ))
+    assert plan is not None
+    assert (plan.intent, plan.sport) == ("market_filter", "NBA")
+    assert plan.min_probability is None
+    assert plan.min_calibrated_probability == 60
+    assert (plan.min_samples, plan.freshness, plan.fragility) == (100, "fresh", "low")
+    plain = plan_command(CopilotQueryPayload(question="Find WNBA props above 60% with at least 100 calibrated samples"))
+    assert plain is not None and plain.min_probability == 60 and plain.min_calibrated_probability is None
+    assert plan_command(CopilotQueryPayload(question="Refresh PrizePicks and show NBA props above 60%")) is None

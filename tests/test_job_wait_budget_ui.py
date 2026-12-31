@@ -31,7 +31,7 @@ const waitForJob = new Function('request', 'window', 'Date', 'byId', `${gamesFun
   await assert.rejects(waitForBackgroundJob(running), /still running in the background/);
   assert(clock < 180000);
   clock = 0;
-  await assert.rejects(waitForJob(running), /still refreshing in the background/);
+  assert.equal((await waitForJob(running)).status, "running");
   assert(clock < 180000);
   assert.equal((await waitForBackgroundJob({status: 'complete', result: {ok: true}})).result.ok, true);
 })().catch(error => { console.error(error); process.exitCode = 1; });

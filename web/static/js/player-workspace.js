@@ -366,7 +366,10 @@
                 }
                 const probability = holdout.probability_benchmarks;
                 if (probability) {
-                  holdoutItem.textContent += ` Probability benchmarks (Brier, lower is better): 50% baseline ${probability.coin_flip_brier}; earlier settled hit-rate baseline ${probability.earlier_hit_rate_brier ?? "unavailable"} (${probability.earlier_sample_count} earlier outcomes). These are not sportsbook probabilities.`;
+                  holdoutItem.textContent += ` Brier score on ${probability.samples} later offers (lower is better): EdgeIQ ${probability.forecast_brier ?? "unavailable"}; 50% baseline ${probability.coin_flip_brier}; earlier hit-rate baseline ${probability.earlier_hit_rate_brier ?? "unavailable"} (${probability.earlier_sample_count} earlier outcomes).`;
+                  if (probability.skill_vs_earlier_hit_rate != null) {
+                    holdoutItem.textContent += ` Brier skill: ${(probability.skill_vs_earlier_hit_rate * 100).toFixed(1)}% (positive beats the earlier baseline).`;
+                  }
                 }
                 if (holdout.excluded_unverified_history_timing) {
                   holdoutItem.textContent += ` ${holdout.excluded_unverified_history_timing} board forecasts were withheld because pregame history timing was not verified.`;

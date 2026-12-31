@@ -571,6 +571,7 @@ def test_chronological_holdout_uses_later_board_games_only():
     assert holdout["probability_benchmarks"] == {
         "samples": 12, "forecast_brier": 0.09, "coin_flip_brier": 0.25,
         "earlier_sample_count": 27, "earlier_hit_rate": 100.0, "earlier_hit_rate_brier": 0.0,
+        "skill_vs_earlier_hit_rate": None,
     }
     assert holdout["forecast"]["mae"] == 3
     assert holdout["matchup_shadow_vs_base"]["samples"] == 12

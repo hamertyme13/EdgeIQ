@@ -3,12 +3,13 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from itertools import combinations
 from threading import Lock
 
 from analytics.correlation import detect_correlations
 from analytics.entry_recommendation import recommendation
-from analytics.model_feedback import feedback_adjustment, settled_feedback_entries
+from analytics.model_feedback import feedback_adjustment, settled_feedback_entries, with_line_feedback
 from analytics.probabilistic_forecast import PropForecast, forecast_prop
 from analytics.projection import auto_projection
 from analytics.prop_metrics import calculate_confidence, calculate_directional_edge
@@ -57,18 +58,35 @@ def suggest_entries(
     locked_picks: tuple = (),
     replaced_picks: tuple = (),
     line_mode: str = "standard",
+    required_stats: tuple[str, ...] = (),
     min_leg_confidence: float = 0.0,
     qualifying_players: set[str] | None = None,
+    preferred_only: bool = False,
+    exhaustive_pairs: bool = False,
 ) -> list[SuggestedEntry]:
     if leg_count < 2:
         raise ValueError("Suggested entries need at least two legs.")
 
-    recommendation_props = _prefilter_raw_markets(
-        [prop for prop in raw_props if _recommendation_offer_allowed(prop, platform)],
+    offers = [prop for prop in raw_props if _recommendation_offer_allowed(prop, platform)]
+    recommendation_props = offers if exhaustive_pairs else _prefilter_raw_markets(
+        offers,
         sport,
         limit=candidate_pool_limit or (max(32, leg_count * 4) if direction_filter in {"Over", "Under"} else max(8, leg_count * 2)),
     )
+    if required_stats:
+        recommendation_props = [
+            prop for stat in required_stats for prop in _prefilter_raw_markets(
+                [row for row in raw_props if _recommendation_offer_allowed(row, platform)
+                 and stat_type_from_text(row.get("stat", "")).value == stat],
+                sport, limit=max(8, leg_count * 2),
+            )
+        ]
+
     def limit_per_player(candidates: list[Prop]) -> list[Prop]:
+        if required_stats:
+            return [prop for stat in required_stats for prop in _top_markets_per_player(
+                [row for row in candidates if row.stat.value == stat], per_player=1, limit=24,
+            )]
         if line_mode != "mixed":
             return _top_markets_per_player(candidates, per_player=1, limit=48)
         return [prop for kind in ("goblin", "demon") for prop in _top_markets_per_player(
@@ -116,6 +134,16 @@ def suggest_entries(
         for rows in converted:
             candidates.extend(rows)
 
+    candidates = [prop for prop in candidates if prop.allowed_directions is None or prop.direction in prop.allowed_directions]
+    if exhaustive_pairs:
+        candidates = [prop for prop in candidates if prop.direction in (prop.allowed_directions or [])]
+        candidates = list({revision_pick_key(prop): prop for prop in candidates}.values())
+    if preferred_only:
+        candidates = [
+            prop for prop in candidates
+            if prop.direction in (prop.allowed_directions or [])
+            and (direction_filter != "Both" or not prop.preferred_direction or prop.direction == prop.preferred_direction)
+        ]
     if direction_filter in {"Over", "Under"}:
         candidates = [prop for prop in candidates if prop.direction == direction_filter]
     if line_mode in {"mixed", "demon"}:
@@ -135,18 +163,24 @@ def suggest_entries(
         candidates = [prop for prop in candidates if canonical_person_key(prop.player.name) not in locked_players
                       and revision_pick_key(prop) not in replaced_picks]
     candidates.sort(key=_candidate_sort_key, reverse=True)
-    if not min_leg_confidence:
+    if not min_leg_confidence and not exhaustive_pairs:
         candidates = limit_per_player(candidates)
     adjusted_candidates: dict[int, Prop] = {}
     if apply_feedback:
         feedback_entries = settled_feedback_entries()
+        adjustments = {}
         for prop in (*locked, *candidates):
-            adjustment = feedback_adjustment(prop.confidence, prop, feedback_entries)
-            adjusted_candidates[id(prop)] = replace(
-                prop,
-                confidence_adjustment=adjustment,
-                confidence=max(0.0, min(100.0, prop.confidence + adjustment)),
-            )
+            key = (prop.player.sport, prop.stat, prop.platform, prop.direction, prop.line_offer_type,
+                   prop.is_discounted_line, prop.is_premium_line, prop.adjusted_line, prop.confidence // 10)
+            if (prop.forecast_snapshot or {}).get("shared_pick"):
+                adjustment = 0.0
+            elif not exhaustive_pairs:
+                adjustment = feedback_adjustment(prop.confidence, prop, feedback_entries)
+            else:
+                if key not in adjustments:
+                    adjustments[key] = feedback_adjustment(prop.confidence, prop, feedback_entries)
+                adjustment = adjustments[key]
+            adjusted_candidates[id(prop)] = with_line_feedback(prop, adjustment)
 
     def qualifies(prop: Prop) -> bool:
         return (adjusted_candidates.get(id(prop), prop).confidence or 0) >= min_leg_confidence
@@ -166,6 +200,8 @@ def suggest_entries(
             return None
         scored_combinations.add(key)
         props = (*locked, *replacements)
+        if required_stats and not set(required_stats).issubset({prop.stat.value for prop in props}):
+            return None
         if _has_duplicate_players(props):
             return None
         if line_mode == "mixed" and {prop.line_offer_type.lower() for prop in props} != {"goblin", "demon"}:
@@ -186,7 +222,9 @@ def suggest_entries(
 
     remaining_legs = leg_count - len(locked)
     beam_options = {"mixed_lines": True} if line_mode == "mixed" else {}
-    scored = [row for picks in _beam_combinations(candidates, remaining_legs, **beam_options)
+    picks_iter = (combinations(candidates, remaining_legs) if exhaustive_pairs else
+                  _beam_combinations(candidates, remaining_legs, **beam_options))
+    scored = [row for picks in picks_iter
               if (row := score_combination(picks)) is not None]
 
     def discover(usage: dict[str, int]):
@@ -201,6 +239,9 @@ def suggest_entries(
             if (row := score_combination(picks)) is not None
         ]
 
+    if exhaustive_pairs:
+        return [SuggestedEntry(rank, entry, score, "", "", warnings)
+                for rank, (score, entry, warnings) in enumerate(scored, 1)]
     scored.sort(key=lambda item: item[0], reverse=True)
     selected_rows = (
         _diversified_scored_entries(
@@ -420,6 +461,7 @@ def _props_from_feed(raw: dict, platform: Platform, forecast_cache: dict[tuple, 
         canonical_person_key(raw.get("player")), str(raw.get("league") or "").upper(),
         str(raw.get("stat") or "").lower(), forecast_line, forecast_direction,
         str(raw.get("game") or ""), str(raw.get("team") or ""),
+        str(raw.get("game_time") or ""), provider_event_key(raw), str(raw.get("provider_offer_id") or raw.get("projection_id") or ""),
     )
     forecast = cache.get(forecast_key)
     if forecast is None:
@@ -483,6 +525,14 @@ def _prop_from_side(raw: dict, platform: Platform, line: float, trending_count: 
         if direction != raw.get("forecast_direction"):
             confidence = 100.0 - confidence
     forecast_snapshot = raw.get("forecast_snapshot") or {}
+    if raw.get("_shared_pick"):
+        confidence = float(raw["confidence"])
+        forecast_snapshot = {**forecast_snapshot, "shared_pick": True}
+    preferred = raw.get("preferred_direction") or ("Under" if projection < line else "Over")
+    if _is_demon_offer(raw) or raw.get("allowed_directions") == ["Over"]:
+        preferred = "Over"
+    elif raw.get("allowed_directions") == ["Under"]:
+        preferred = "Under"
     return Prop(
         player=Player(
             name=raw.get("player", "Player"),
@@ -495,6 +545,7 @@ def _prop_from_side(raw: dict, platform: Platform, line: float, trending_count: 
         edge=edge,
         confidence=confidence,
         direction=direction,
+        preferred_direction=preferred,
         platform=platform,
         game=raw.get("game", ""),
         game_time=raw.get("game_time", ""),
@@ -524,8 +575,11 @@ def _prop_from_side(raw: dict, platform: Platform, line: float, trending_count: 
         provider_event_id=provider_event_key(raw),
         provider_offer_id=str(raw.get("provider_offer_id") or raw.get("projection_id") or raw.get("offer_id") or ""),
         allowed_directions=raw.get("allowed_directions", ["Over", "Under"]),
+        parlayapi_check=raw.get("parlayapi_check", ""),
+        parlayapi_observed_at=raw.get("parlayapi_observed_at", ""),
         decision_receipt=raw.get("decision_receipt") if isinstance(raw.get("decision_receipt"), dict) else None,
         offer_snapshot_id=str(raw.get("offer_snapshot_id") or ""),
+        recommendation_snapshot_id=str(raw.get("recommendation_snapshot_id") or ""),
         provider_offer_verified=bool(raw.get("projection_id") or raw.get("provider_projection_id")),
         model_version=str(forecast_snapshot.get("model_version") or ""),
         feature_as_of=str(forecast_snapshot.get("feature_as_of") or ""),

@@ -11,11 +11,13 @@ from pathlib import Path
 
 import requests
 
+from data.providers.apify_guard import actor_health, actor_runs_paused, detect_limit, plan_limited
 from utils.stat_normalization import canonical_stat_label
 
 ACTOR_URL = "https://api.apify.com/v2/acts/zen-studio~underdog-player-props/run-sync-get-dataset-items"
 CACHE_PATH = Path(".edgeiq_cache/providers/underdog_apify.json")
 CACHE_TTL_SECONDS = 3600
+MAX_RUN_CHARGE_USD = 0.20
 _LOCK = threading.Lock()
 _LEAGUES = {"CFB": "NCAAF", "CS": "CS2", "LOL": "LOL", "VALORANT": "VALORANT"}
 _ACTOR_LEAGUES = {
@@ -33,13 +35,19 @@ def configured() -> bool:
 
 def cache_status() -> dict:
     cached = _read_cache()
+    limited = _plan_limit_active()
     return {
+        **actor_health(CACHE_PATH),
         "configured": configured(),
         "cached": cached is not None,
         "age_seconds": cached[0] if cached else None,
         "row_count": len(cached[1]) if cached else 0,
-        "fresh": bool(cached and cached[0] <= CACHE_TTL_SECONDS),
+        "fresh": bool(cached and cached[0] <= CACHE_TTL_SECONDS and not limited),
     }
+
+
+def _plan_limit_active() -> bool:
+    return plan_limited(CACHE_PATH)
 
 
 def fetch_projections(sport: str | None = None) -> list[dict]:
@@ -50,9 +58,13 @@ def fetch_projections(sport: str | None = None) -> list[dict]:
         return []
     cache_path = CACHE_PATH.with_name(f"underdog_apify_{requested.lower()}.json") if requested else CACHE_PATH
     with _LOCK:
+        if _plan_limit_active():
+            return []
         cached = _read_cache(cache_path)
         if cached and cached[0] <= CACHE_TTL_SECONDS:
             return cached[1]
+        if actor_runs_paused():
+            return []
         token = (os.getenv("APIFY_TOKEN") or os.getenv("APIFY_API_TOKEN") or "").strip()
         leagues = (
             [_ACTOR_LEAGUES[requested]] if requested else
@@ -60,16 +72,19 @@ def fetch_projections(sport: str | None = None) -> list[dict]:
         )
         try:
             response = requests.post(
-                ACTOR_URL, params={"timeout": 45},
+                ACTOR_URL, params={"timeout": 45, "maxTotalChargeUsd": MAX_RUN_CHARGE_USD},
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 json={"leagues": leagues}, timeout=55,
             )
             response.raise_for_status()
             payload = response.json()
             items = payload if isinstance(payload, list) else payload.get("items", [])
+            if detect_limit(CACHE_PATH, items):
+                return []
             observed_at = datetime.now(UTC).isoformat()
             rows = [prop for item in items if (prop := normalize_offer(item, observed_at)) is not None]
-            _write_cache(rows, cache_path)
+            if rows or not cached or not cached[1]:
+                _write_cache(rows, cache_path)
             return rows
         except (requests.RequestException, ValueError, TypeError):
             return cached[1] if cached and cached[0] <= CACHE_TTL_SECONDS else []

@@ -1,5 +1,20 @@
 # EdgeIQ
 
+### Optional LM Studio backend
+
+On Apple Silicon, load an MLX model in LM Studio and start its local server on
+`127.0.0.1:1234`. Set `EDGEIQ_LOCAL_LLM=lmstudio` and `LM_STUDIO_MODEL` to the
+model ID reported by the local server in EdgeIQ's `.env`, then restart EdgeIQ.
+Optional role overrides are `LM_STUDIO_PLANNER_MODEL` and
+`LM_STUDIO_ANALYST_MODEL`. The semantic planner still requires
+`EDGEIQ_SEMANTIC_PLANNER_ENABLED=true`. Ollama remains the fallback.
+
+Run the same fixed cases against both runtimes using
+`python -m scripts.benchmark_copilot --role analyst --runtime lmstudio --model MODEL_ID`
+and the corresponding `--runtime ollama` command. Repeat with `--role planner`.
+Use comparable model weights and quantization. LM Studio benchmarks disable
+Ollama fallback so a passing result is attributable to LM Studio.
+
 ## v2.3 Local Research Copilot
 
 EdgeIQ 2.3 turns Ask EdgeIQ into a local, evidence-grounded research workspace. It can research a player and stat from verified EdgeIQ records, narrate the daily briefing, compare settled wins and losses, inspect portfolio exposure, and explain why one recommendation was selected over alternatives. Responses use structured citations tied to the underlying snapshot, and unsupported citations or numeric claims are rejected in favor of a deterministic fallback.
@@ -82,6 +97,14 @@ DATABASE_URL=sqlite:///edgeiq.db
 
 `DATABASE_URL` defaults to `sqlite:///edgeiq.db`. Runtime files such as the
 SQLite database, provider cache, and logs are intentionally ignored by git.
+
+For an optional men's college basketball box-score cross-check, add a
+`CBBD_API_KEY` from [College Basketball Data](https://collegebasketballdata.com/key)
+to the local `.env`. Run `python -m scripts.check_ncaam_box_scores YYYY-MM-DD`
+from the project root. This compares ESPN and CBBD on final game and player IDs
+and does not grade entries or import results. An uncached day uses up to two
+CBBD requests. The same key works with CollegeFootballData; requests to both
+services draw from a shared monthly quota.
 
 StatsHawk is an optional final-stat fallback for unresolved NBA, WNBA, NCAAM,
 NCAAW, MLB, NFL, NCAAF, NHL, MLS, EPL, and UCL legs with supported stat phases. Set

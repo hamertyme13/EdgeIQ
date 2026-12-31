@@ -8,6 +8,41 @@ from repository.repositories.bankroll_transaction_repository import BankrollTran
 from utils.entity_normalization import canonical_matchup_key, canonical_person_key
 
 
+def capture_kelly_evidence(analysis: dict, *, captured_at: str, platform: str) -> dict:
+    """Preserve card estimates and provenance without promoting them to verified evidence."""
+    comparison = analysis.get("platform_value") or {}
+    selected: dict = next((row for row in comparison.get("platforms", [])
+                     if row.get("platform") == platform), {})
+    payout = selected.get("payout_analysis") or {}
+    provenance = selected.get("payout_evidence") or {}
+    model = analysis.get("model_payout_analysis") or {}
+    preview = analysis.get("kelly_preview") or {}
+    return {
+        "schema_version": 1,
+        "captured_at": captured_at,
+        "capture_context": "before_edgeiq_recording",
+        "platform": platform,
+        "payout": {
+            "source": provenance.get("source", "unavailable"),
+            "capture_method": provenance.get("capture_method", "unavailable"),
+            "provider_verified": False,
+            "settlement_rules_verified": False,
+            "payouts_by_win_count": dict(payout.get("payouts") or {}),
+        },
+        "probability": {
+            "release_validated": False,
+            "estimated_all_hit_pct": model.get("all_hit_probability"),
+            "estimated_profit_pct": model.get("profit_probability"),
+            "correlation_adjusted": model.get("correlation_adjusted") is True,
+        },
+        "sizing": {
+            "kelly_stake": preview.get("stake"),
+            "kelly_reason": preview.get("reason"),
+            "strategy_stake": (analysis.get("stake_guidance") or {}).get("stake"),
+        },
+    }
+
+
 def overlapping_stakes(props: list[dict], pending_entries: list[dict]) -> dict[str, Decimal]:
     """Return the highest open stake on any player or matchup in the draft."""
     def keys(legs: list[dict], field: str) -> set[tuple[str, str]]:

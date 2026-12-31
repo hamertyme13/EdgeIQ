@@ -12,6 +12,8 @@ from typing import Any
 
 import requests
 
+from data.providers.apify_guard import actor_health, actor_runs_paused, detect_limit, plan_limited
+
 ACTOR_ID = "zen-studio~draftkings-pick6-player-props"
 ACTOR_URL = f"https://api.apify.com/v2/acts/{ACTOR_ID}/run-sync-get-dataset-items"
 CACHE_PATH = Path(".edgeiq_cache/providers/draftkings_pick6.json")
@@ -39,7 +41,7 @@ def fetch_projections(*, refresh: bool = False) -> list[dict]:
         if cached and (not refresh or cached[0] <= CACHE_TTL_SECONDS):
             return [dict(row) for row in cached[1]]
         token = _token()
-        if not token:
+        if not token or actor_runs_paused() or plan_limited(CACHE_PATH):
             return [dict(row) for row in cached[1]] if cached else []
 
         response = requests.post(
@@ -52,12 +54,15 @@ def fetch_projections(*, refresh: bool = False) -> list[dict]:
         response.raise_for_status()
         payload = response.json()
         items = payload if isinstance(payload, list) else payload.get("items", [])
+        if detect_limit(CACHE_PATH, items):
+            return []
         rows = [row for item in items if (row := normalize_offer(item)) is not None]
         observed_at = datetime.now(UTC).isoformat()
         rows = [{**row, "provider_offer_observed_at": observed_at,
                  "offer_evidence_source": "Apify collector", "stale": False,
                  "cache_age_seconds": 0} for row in rows]
-        _write_cache(rows)
+        if rows or not cached or not cached[1]:
+            _write_cache(rows)
         return rows
 
 
@@ -115,6 +120,7 @@ def normalize_offer(item: dict[str, Any]) -> dict | None:
 def cache_status() -> dict[str, Any]:
     cached = _read_cache()
     return {
+        **actor_health(CACHE_PATH),
         "configured": configured(),
         "cached": bool(cached),
         "age_seconds": cached[0] if cached else None,

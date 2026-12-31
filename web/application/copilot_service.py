@@ -5,6 +5,7 @@ import os
 import re
 from collections.abc import Callable
 
+from services.lm_studio_client import lm_studio_model, lm_studio_structured
 from services.ollama_client import ollama_model, ollama_role_model, ollama_structured
 from services.recommendation_timeline import recommendation_timeline
 from web.application.copilot_commands import plan_command, run_command
@@ -108,7 +109,7 @@ def _copilot_query_payload_impl(
     planner_usage: dict = {}
     if command is None and os.getenv("EDGEIQ_SEMANTIC_PLANNER_ENABLED", "false").lower() in {"1", "true", "yes"}:
         command, planner_usage = plan_with_ollama(payload)
-        planner = "ollama" if command else "rules_fallback"
+        planner = planner_usage.get("backend", "ollama") if command else "rules_fallback"
     if command:
         if progress:
             progress("retrieval", "Checking saved EdgeIQ evidence")
@@ -117,7 +118,7 @@ def _copilot_query_payload_impl(
         if workflow is not None:
             workflow["execution"].update({"planner": planner, "ollama_usage": planner_usage})
             return workflow
-        if planner == "ollama":
+        if planner in {"ollama", "lmstudio"}:
             briefing = lambda platform, sport: invoke_tool(
                 "cached_briefing", {"platform": platform, "sport": sport}, context,
             )
@@ -165,10 +166,11 @@ def _copilot_query_payload_impl(
     if progress:
         progress("analysis", "Preparing a source-linked answer")
     answer, error = _grounded_answer(payload.question, bundle, progress=progress, usage_callback=usage_callback)
+    local_model = answer.pop("_lm_studio_model", None) if answer else None
     result = {
         "intent": intent,
-        "provider": "Ollama" if answer else "EdgeIQ Local",
-        "model": ollama_role_model("analyst") if answer else "edgeiq-grounded-fallback-v1",
+        "provider": "LM Studio" if local_model else "Ollama" if answer else "EdgeIQ Local",
+        "model": local_model or (ollama_role_model("analyst") if answer else "edgeiq-grounded-fallback-v1"),
         "response": answer or _fallback_answer(intent, bundle),
         "citations": _public_citations(bundle),
         "evidence_summary": _evidence_manifest(bundle),
@@ -190,9 +192,10 @@ def explain_recommendation_payload(payload: RecommendationExplainPayload) -> dic
     evidence = {"selected": selected, "alternatives": alternatives}
     bundle = _evidence_bundle("recommendation", evidence)
     answer, error = _grounded_answer(payload.question, bundle)
+    local_model = answer.pop("_lm_studio_model", None) if answer else None
     return {
-        "provider": "Ollama" if answer else "EdgeIQ Local",
-        "model": ollama_role_model("analyst") if answer else "edgeiq-grounded-fallback-v1",
+        "provider": "LM Studio" if local_model else "Ollama" if answer else "EdgeIQ Local",
+        "model": local_model or (ollama_role_model("analyst") if answer else "edgeiq-grounded-fallback-v1"),
         "response": answer or _fallback_answer("recommendation", bundle),
         "citations": _public_citations(bundle),
         "grounded": True,
@@ -343,6 +346,7 @@ def _grounded_answer(
     question: str, bundle: dict, *, model: str | None = None,
     progress: Callable[[str, str], None] | None = None,
     usage_callback: Callable[[dict], None] | None = None,
+    lm_studio_only: bool = False,
 ) -> tuple[dict | None, str | None]:
     citation_ids = [row["id"] for row in bundle["citations"]]
     messages = [
@@ -369,6 +373,24 @@ def _grounded_answer(
     ]
     schema = json.loads(json.dumps(ANSWER_SCHEMA))
     schema["properties"]["citations"]["items"]["enum"] = citation_ids
+    if model is None:
+        local = lm_studio_structured(messages, schema, role="analyst", timeout=12)
+        if local and _valid_local_answer_shape(local, schema):
+            used = local["citations"]
+            if (used and set(used).issubset(set(citation_ids))
+                    and not _unsupported_numbers(local, bundle)
+                    and not _unsupported_matchup_claim(local)
+                    and _citations_support_claim_types(local, bundle)
+                    and not _misstates_requested_line(local, bundle)
+                    and not unsupported_fact_claim(local, bundle)
+                    and not unsupported_control_claim(local, bundle)
+                    and not unsupported_status_claim(local, bundle)):
+                if progress:
+                    progress("grounding", "Verified citations and factual claims")
+                return {**local, "citations": list(dict.fromkeys(used)),
+                        "_lm_studio_model": lm_studio_model("analyst")}, None
+    if lm_studio_only:
+        return None, "LM Studio did not return a validated answer."
     answer, error = ollama_structured(
         messages, schema, model=model or ollama_role_model("analyst"), timeout=25,
         usage_callback=usage_callback,
@@ -425,6 +447,21 @@ def _grounded_answer(
         used = answer.get("citations") or []
     answer["citations"] = list(dict.fromkeys(used))
     return answer, None
+
+
+def _valid_local_answer_shape(value: dict, schema: dict) -> bool:
+    properties = schema["properties"]
+    if set(value) != set(schema["required"]):
+        return False
+    for key, rule in properties.items():
+        item = value[key]
+        if rule["type"] == "string":
+            if not isinstance(item, str) or len(item) > rule["maxLength"]:
+                return False
+        elif (not isinstance(item, list) or len(item) > rule.get("maxItems", 32)
+              or any(not isinstance(text, str) or len(text) > rule["items"].get("maxLength", 180) for text in item)):
+            return False
+    return True
 
 
 def _unsupported_numbers(answer: dict, bundle: dict) -> bool:

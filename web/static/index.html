@@ -11,7 +11,7 @@
     <link rel="manifest" href="/static/manifest.webmanifest" />
     <link rel="icon" href="/static/edgeiq-icon.png" />
     <link rel="apple-touch-icon" href="/static/edgeiq-icon.png" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261217-today-confidence" onerror="this.onerror=null;this.href='styles.css';" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261228-card-review" onerror="this.onerror=null;this.href='styles.css';" />
   </head>
   <body>
     <div class="app-shell">
@@ -259,7 +259,7 @@
               <div id="dashboard-stats-detail" class="stats-grid disclosure-grid"></div>
             </details>
           </section>
-          <div id="recommendation-accuracy" class="panel recommendation-accuracy-panel" data-advanced-only></div>
+          <div id="recommendation-accuracy" class="panel recommendation-accuracy-panel"></div>
           <details class="inline-disclosure">
             <summary>Briefing and scan history</summary>
             <details id="slate-change-panel" class="slate-change-panel"><summary>Since your last refresh</summary><div id="slate-change-output">Refresh the briefing again to compare this slate.</div></details>
@@ -477,6 +477,7 @@
                 <div class="toolbar">
                   <label>Sportsbook <select id="ai-parlay-platform"><option value="">Current sportsbook</option><option>PrizePicks</option><option>Underdog</option><option>DraftKings Pick6</option><option>Sleeper</option></select></label>
                   <label><input type="checkbox" id="ai-parlay-standard"> Standard lines only</label>
+                  <label><input type="checkbox" id="ai-parlay-ev"> +EV at 3× · NBA, 2 picks, PrizePicks standard lines</label>
                   <button class="secondary" id="ai-parlay-load-games" type="button">Load Today's Games</button>
                 </div>
                 <fieldset id="ai-parlay-game-filter" hidden>
@@ -589,12 +590,17 @@
           <div class="panel-header">
             <div><p class="eyebrow">Game Intelligence</p><h2>Game Environments</h2><p>Versioned outcome, score, pace, and game-script estimates. Predictions are probabilistic, not guarantees.</p></div>
             <div class="inline-controls game-intelligence-controls">
+              <select id="game-intelligence-day" aria-label="Games day"><option value="today">Today</option><option value="yesterday">Yesterday</option></select>
               <select id="game-intelligence-sport" aria-label="Game Intelligence sport"><option>WNBA</option><option>NBA</option><option>NFL</option><option>NCAAF</option><option>MLB</option><option>NHL</option></select>
               <button id="refresh-game-intelligence" class="secondary" type="button">Refresh Games</button>
             </div>
           </div>
           <div id="game-intelligence-status" class="inline-status" role="status">Open Games to load the latest saved predictions.</div>
           <div id="game-intelligence-list" class="game-intelligence-grid" aria-live="polite"></div>
+          <details class="panel game-model-governance">
+            <summary>Forecast Scorecard</summary>
+            <div id="game-forecast-scorecard" role="status"></div>
+          </details>
           <details class="panel game-model-governance">
             <summary>Model Governance</summary>
             <div id="game-intelligence-governance" class="suggestion-list"></div>
@@ -662,6 +668,10 @@
                   </div>
                 </div>
                 <div id="entry-loss-protection" class="entry-protection-card muted-card">Checking Loss Protection...</div>
+                <details class="inline-disclosure" id="recommendation-comparison-log">
+                  <summary>Recommendation comparison log</summary>
+                  <div id="recommendation-comparison-rows" aria-live="polite" class="subtle">No comparable offers in this tab yet.</div>
+                </details>
                 <div class="entry-builder-steps" role="tablist" aria-label="Entry Builder steps">
                   <button class="entry-step-button active" type="button" data-entry-step="settings"><span>1</span>Card Settings</button>
                   <button class="entry-step-button" type="button" data-entry-step="props"><span>2</span>Add Props</button>
@@ -855,11 +865,19 @@
                 </form>
                 <div id="entry-review-overview" class="entry-review-overview" hidden aria-live="polite"></div>
                 <details class="entry-payout-details entry-advanced-field">
-                  <summary>Displayed card payout</summary>
-                  <label class="field-label">Power or Flex payout table
-                    <input id="entry-payout-schedule" type="text" placeholder="Example: 3:3, 2:1" />
+                  <summary>Displayed card payout · Enter the exact payout for card EV</summary>
+                  <div id="entry-payout-tiers" class="inline-controls"></div>
+                  <label id="entry-payout-blanks-label" hidden>
+                    <input id="entry-payout-blanks" type="checkbox"> Blank tiers pay nothing
                   </label>
-                  <p class="subtle">Enter wins:multiplier pairs exactly as shown in the provider app. EdgeIQ estimates EV from this payout and its calibrated probabilities; it does not verify the displayed payout automatically.</p>
+                  <label class="field-label">PrizePicks promotion
+                    <select id="entry-payout-promotion">
+                      <option value="unknown">Not recorded</option>
+                      <option value="none">No promotion</option>
+                      <option value="applied">Promotion applied</option>
+                    </select>
+                  </label>
+                  <p class="subtle">Displayed multipliers are saved as user-reported, not verified.</p>
                 </details>
                 <div class="table-wrap entry-builder-table" role="region" aria-label="Entry props" tabindex="0">
                   <table>
@@ -888,6 +906,38 @@
                   <details class="entry-more-actions"><summary>More</summary><div class="entry-more-menu"><button id="ai-review-entry" class="secondary" disabled>AI Review</button><button id="prepare-handoff" class="secondary" disabled>Prepare Handoff</button><button id="clear-entry" class="danger" type="button">Clear Card</button></div></details>
                   </div>
                 </div>
+                <details id="entry-streaks" class="entry-analysis-details">
+                  <summary><span>Underdog Streaks</span><small>Build and track</small></summary>
+                  <div class="entry-analysis-detail-body">
+                    <p class="subtle">Streaks are tracked separately. No bets or cash-outs are submitted to Underdog.</p>
+                    <div class="button-row">
+                      <button id="streak-refresh" class="secondary" type="button">Refresh Streaks</button>
+                    </div>
+                    <form id="streak-start" class="form-grid">
+                      <label class="field-label">Streak type
+                        <select id="streak-mode">
+                          <option value="paper">Paper · 10 hits</option>
+                          <option value="tracked">Underdog tracker · 11 picks</option>
+                          <option value="import">Import an active Underdog streak</option>
+                        </select>
+                      </label>
+                      <label id="streak-wager-field" class="field-label" hidden>Original Underdog stake
+                        <input id="streak-wager" type="number" min="0.01" step="0.01" />
+                      </label>
+                      <label id="streak-date-field" class="field-label" hidden>Opening date (Eastern)
+                        <input id="streak-date" type="date" />
+                      </label>
+                      <label id="streak-confirm-field" class="check-row" hidden>
+                        <input id="streak-confirm" type="checkbox" /> Underdog graded both opening picks as wins
+                      </label>
+                      <p id="streak-import-order" class="subtle" hidden>Draft order: two opening wins, then today’s pick (optional).</p>
+                      <button id="streak-submit" type="submit">Start With Draft Picks</button>
+                    </form>
+                    <p id="streak-status" role="status" class="subtle"></p>
+                    <p id="streak-auto-status" class="subtle" aria-live="polite"></p>
+                    <div id="streak-list" class="suggestion-list"></div>
+                  </div>
+                </details>
               </div>
 
               <div class="panel">
@@ -1200,6 +1250,7 @@
                 </div>
                 <button id="refresh-data-health" class="secondary">Refresh</button>
               </div>
+              <div id="apify-spending-status" class="suggestion-list" aria-live="polite"></div>
               <div id="data-health-list" class="suggestion-list"></div>
               <details class="source-health-disclosure">
                 <summary>Source Health</summary>
@@ -1267,6 +1318,7 @@
             <div>
               <p class="eyebrow">Prop Research Workspace</p>
               <h2>Players</h2>
+              <a href="/static/simlab.html">SimLab</a>
             </div>
             <div class="workspace-tab-strip" role="tablist" aria-label="Research sections">
               <button class="workspace-tab active" type="button" data-workspace-tab="prop">Prop Research</button>
@@ -1462,7 +1514,7 @@
                   <div id="line-shop-result" class="analysis-card muted-card">No line shop loaded.</div>
                 </div>
                 <div class="mini-tool">
-                  <h2>EV Scenario Scanner</h2>
+                  <h2>+EV Scanner</h2>
                   <form id="ev-scanner-form" class="form-grid">
                     <select id="scan-platform">
                       <option>Both</option>
@@ -1489,8 +1541,7 @@
                       <option>MMA</option>
                       <option>NASCAR</option>
                     </select>
-                    <input id="scan-min-ev" type="number" value="0" step="0.1" placeholder="Min EV %" />
-                    <input id="scan-odds" type="number" value="-110" placeholder="Assumed American odds" aria-label="Assumed American odds" />
+                    <label>Compare lines<select id="scan-min-ev"><option value="0">All lines</option><option value="1">Only better lines</option></select></label>
                     <button type="submit">Scan</button>
                   </form>
                   <div id="ev-scanner-result" class="analysis-card muted-card">No EV scan yet.</div>
@@ -1724,7 +1775,7 @@
                 </table>
               </div>
             </div>
-            <div class="panel">
+            <div class="panel ledger-entries-panel">
               <div class="panel-header">
                 <div>
                   <h2>Settled Entries</h2>
@@ -1733,7 +1784,19 @@
                 <button class="secondary recheck-final-stats">Recheck Final Stats</button>
               </div>
               <div class="refresh-job-progress" data-results-refresh-progress role="status" hidden></div>
+              <form id="ledger-filters" class="inline-controls">
+                <label>Entry ID <input name="entry_id" type="number" min="1" max="2147483647" placeholder="Entry number"></label>
+                <label>Entry type <select name="mode"><option value="">All entries</option><option value="real">Paid</option><option value="paper">Paper</option></select></label>
+                <label>Sportsbook <select name="platform"><option value="">All sportsbooks</option><option>PrizePicks</option><option>Underdog</option><option>DraftKings Pick6</option><option>Sleeper</option></select></label>
+                <button class="secondary" type="submit">Apply filters</button>
+                <button class="secondary" type="reset">Clear filters</button>
+              </form>
               <div id="entry-history-list" class="suggestion-list"></div>
+              <nav class="inline-controls" aria-label="Settled entry pages">
+                <button id="ledger-prev" class="secondary" type="button" disabled>Previous</button>
+                <span id="ledger-page" role="status"></span>
+                <button id="ledger-next" class="secondary" type="button" disabled>Next</button>
+              </nav>
             </div>
             <div class="panel">
               <div class="panel-header">
@@ -1790,6 +1853,8 @@
               </div>
             </div>
             <div class="refresh-job-progress" data-results-refresh-progress role="status" hidden></div>
+            <p id="performance-load-status" role="status"></p>
+            <button id="retry-performance" type="button" class="secondary" hidden>Retry Performance</button>
             <div id="performance-summary" class="stats-grid"></div>
             <details class="inline-disclosure performance-summary-details">
               <summary><span>All-time and account metrics</span><small>Record, bankroll, and pending exposure</small></summary>
@@ -1821,8 +1886,8 @@
           <div class="workspace-tab-strip results-workspace-tabs" role="tablist" aria-label="Results sections">
             <button class="workspace-tab active" type="button" data-workspace-tab="performance">Performance</button>
             <button class="workspace-tab" type="button" data-workspace-tab="yesterday">Yesterday's Hits</button>
-              <button class="workspace-tab" type="button" data-workspace-tab="model" data-advanced-only>Model Validation</button>
-              <button class="workspace-tab" type="button" data-workspace-tab="settlement" data-advanced-only>Settlement</button>
+            <button class="workspace-tab" type="button" data-workspace-tab="model">Model Validation</button>
+            <button class="workspace-tab" type="button" data-workspace-tab="settlement">Settlement</button>
             <button class="workspace-tab" type="button" data-view-shortcut="bets">Ledger</button>
           </div>
           <div class="panel" data-workspace-pane="yesterday" hidden>
@@ -1953,13 +2018,14 @@
                         <strong>6 cards per core sport</strong>
                         <span>$0 risk · 2 · 2 · 3 · 4 · 5 · 6 legs</span>
                       </div>
+                      <label><input id="auto-paper-pregame-only" type="checkbox"> Pregame only</label>
                     </div>
                     <div class="scorecard-actions">
-                      <button id="auto-paper-calibration" class="secondary">Create Today's Paper Samples</button>
-                      <button id="refresh-calibration-data" class="secondary">Refresh Calibration Finals</button>
+                      <button id="auto-paper-calibration" class="secondary" data-advanced-only>Create Today's Paper Samples</button>
+                      <button id="refresh-calibration-data" class="secondary" data-advanced-only>Refresh Calibration Finals</button>
                       <button id="refresh-backtest" class="secondary">Refresh Scorecard</button>
                       <button id="load-board-evidence" class="secondary">Load Board Comparison</button>
-                      <button id="repair-data-integrity" class="secondary">Repair Invalid Markets</button>
+                      <button id="repair-data-integrity" class="secondary" data-advanced-only>Repair Invalid Markets</button>
                     </div>
                   </div>
                 </div>
@@ -1970,6 +2036,7 @@
                 </section>
                 <div id="data-integrity-repair-status" class="subtle" aria-live="polite"></div>
                 <p id="board-evidence-status" class="subtle" aria-live="polite">The complete-board comparison loads separately because it scans historical provider offers.</p>
+                <p id="backtest-load-status" class="subtle" role="status"></p>
                 <div id="backtest-summary" class="suggestion-list"></div>
               </div>
               <div class="panel">
@@ -1986,10 +2053,10 @@
               <div id="calibration-list" class="suggestion-list"></div>
             </div>
           </div>
-          <div class="three-col" data-workspace-pane="performance" data-performance-detail>
+          <div class="performance-breakdowns" data-workspace-pane="performance" data-performance-detail>
             <div class="panel"><h2>By Sport</h2><div id="perf-sport"></div></div>
-            <div class="panel"><h2>By Stat</h2><div id="perf-stat"></div></div>
             <div class="panel"><h2>By Platform</h2><div id="perf-platform"></div></div>
+            <div class="panel performance-stat-panel"><h2>By Stat</h2><div id="perf-stat"></div></div>
           </div>
           <div class="panel" data-workspace-pane="performance" data-performance-detail>
             <h2>Platform Profitability</h2>
@@ -2056,7 +2123,7 @@
     <script src="/static/js/player-hit-rankings.js?v=20260929-briefing-schedule"></script>
     <script src="/static/js/opportunity-score.js?v=20260930-score-explain"></script>
     <script src="/static/js/model-version-evaluation.js?v=20261001-results-speed"></script>
-    <script src="/static/js/games.js?v=20261121-past-hits"></script>
+    <script src="/static/js/games.js?v=20261227-matchups"></script>
     <script src="/static/js/best-lines.js?v=20260929-briefing-schedule"></script>
     <script src="/static/js/model-track-record.js?v=20261007-model-record"></script>
     <script src="/static/js/evidence-lab.js?v=20261004-evidence-lab"></script>
@@ -2077,7 +2144,7 @@
         document.write('<script src="js/alerts.js"><\/script>');
       }
     </script>
-    <script src="/static/js/provider-health.js?v=20261127-prizepicks-line-types"></script>
+    <script src="/static/js/provider-health.js?v=20261229-actor-status"></script>
     <script>
       if (!window.EdgeIQProviderHealth) {
         document.write('<script src="js/provider-health.js"><\/script>');
@@ -2085,7 +2152,8 @@
     </script>
     <script src="/static/js/market-disagreement.js?v=20261007-market-disagreement"></script>
     <script src="/static/js/market-model-timeline.js?v=20261007-timeline-series"></script>
-    <script src="/static/js/entry-summary.js?v=20261122-break-even"></script>
+    <script src="/static/js/entry-summary.js?v=20261230-parlay-check"></script>
+    <script src="/static/js/streaks.js?v=20261215-paper-provider"></script>
     <script src="/static/js/player-workspace.js?v=20261121-past-hits"></script>
     <dialog id="prop-evidence" class="prop-evidence" aria-labelledby="prop-evidence-title">
       <form method="dialog"><button class="secondary compact-button" aria-label="Close prop evidence" autofocus>Close</button></form>
@@ -2102,7 +2170,7 @@
       <section id="prop-evidence-history" aria-live="polite"></section>
       <button id="prop-evidence-details" class="secondary" type="button" hidden>Recommendation details</button>
     </dialog>
-    <script src="/static/app.js?v=20261223-lockdown-kelly"></script>
+    <script src="/static/app.js?v=20261230-quote-grade"></script>
     <script>
       if (!window.EdgeIQLoaded) {
         document.write('<script src="app.js"><\/script>');

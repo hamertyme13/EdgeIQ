@@ -11,6 +11,9 @@ def recommendation(entry: Entry, payout: dict | None = None) -> dict:
     confidence = entry.average_confidence
     card_probability = _card_probability(entry)
     payout = payout or {}
+    quoted = payout.get("source") in {"user_entered_payout", "exact_offer_snapshot"}
+    if quoted and payout.get("all_hit_probability") is not None:
+        card_probability = float(payout["all_hit_probability"])
     break_even = float(payout.get("break_even_probability") or 0.0)
     if break_even <= 0:
         break_even = 100.0 / _STANDARD_MULTIPLIERS.get(entry.prop_count, max(1.0, float(entry.prop_count)))
@@ -19,6 +22,15 @@ def recommendation(entry: Entry, payout: dict | None = None) -> dict:
     source_score = _average_source_score(entry)
     prop_count = entry.prop_count
     score = _entry_score(card_probability, probability_margin, edge, source_score, prop_count)
+    if quoted and payout.get("expected_value") is not None and float(payout["expected_value"]) <= 0:
+        return {
+            "grade": "F",
+            "action": "🔴 Pass",
+            "reason": "The entered payout does not offer positive expected value.",
+            "color": "red",
+            "score": min(score, 49.0),
+            "components": _components(confidence, edge, source_score, prop_count, card_probability, break_even, payout),
+        }
 
     if score >= 78:
 

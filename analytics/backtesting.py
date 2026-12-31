@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter, defaultdict
 from datetime import UTC
 
 from analytics.calibration import calibrate
@@ -380,34 +381,48 @@ def _time_holdout_validation(entries: list[dict]) -> dict:
 
 def _walk_forward_validation(entries: list[dict], minimum_train: int = 10) -> dict:
     decisions = [
-        entry for entry in entries
-        if entry.get("result") in {"Win", "Loss"} and _entry_decision_time(entry) is not None
+        (placed, entry, _entry_joint_probability(entry) / 100.0,
+         _primary_value(entry.get("props") or [], "sport"))
+        for entry in entries if entry.get("result") in {"Win", "Loss"}
+        and (placed := _entry_decision_time(entry)) is not None
     ]
-    decisions.sort(key=lambda entry: _entry_decision_time(entry) or _minimum_datetime())
+    decisions.sort(key=lambda row: row[0])
+    available = [
+        (max(placed, settled), placed, probability, sport, entry["result"] == "Win")
+        for placed, entry, probability, sport in decisions
+        if (settled := _entry_truth_available_time(entry)) is not None
+    ]
+    available.sort(key=lambda row: row[:2])
+    counts, wins = Counter(), Counter()
+    sport_counts, sport_wins = defaultdict(Counter), defaultdict(Counter)
     predictions = []
     excluded = 0
-    for target in decisions:
-        decision_time = _entry_decision_time(target)
-        if decision_time is None:
+    trained = 0
+    for decision_time, target, probability, target_sport in decisions:
+        # At the same timestamp, earlier placements with newly available truth
+        # qualify; placements made at that timestamp do not.
+        while trained < len(available):
+            ready, placed, prior_probability, prior_sport, won = available[trained]
+            if ready > decision_time or placed >= decision_time:
+                break
+            counts[prior_probability] += 1
+            wins[prior_probability] += won
+            sport_counts[prior_sport][prior_probability] += 1
+            sport_wins[prior_sport][prior_probability] += won
+            trained += 1
+        if trained < minimum_train:
             excluded += 1
             continue
-        train = [
-            row for row in decisions
-            if row is not target
-            and (_entry_decision_time(row) or _minimum_datetime()) < decision_time
-            and _entry_truth_available_time(row) is not None
-            and _entry_truth_available_time(row) <= decision_time
-        ]
-        if len(train) < minimum_train:
-            excluded += 1
-            continue
-        raw = max(0.01, min(0.99, _entry_joint_probability(target) / 100.0))
-        calibrated, segment_count = _walk_forward_probability(raw, target, train)
+        raw = max(0.01, min(0.99, probability))
+        segment_count, peer_wins = _walk_forward_peers(raw, sport_counts[target_sport], sport_wins[target_sport])
+        if segment_count < 5:
+            segment_count, peer_wins = _walk_forward_peers(raw, counts, wins)
+        calibrated = max(0.01, min(0.99, (raw * 8.0 + peer_wins) / (8.0 + segment_count)))
         actual = 1.0 if target.get("result") == "Win" else 0.0
         predictions.append({
             "entry_id": target.get("id"),
             "predicted_at": decision_time.isoformat(),
-            "train_count": len(train),
+            "train_count": trained,
             "segment_count": segment_count,
             "raw_probability": round(raw * 100.0, 1),
             "calibrated_probability": round(calibrated * 100.0, 1),
@@ -457,19 +472,13 @@ def _walk_forward_validation(entries: list[dict], minimum_train: int = 10) -> di
     }
 
 
-def _walk_forward_probability(raw: float, target: dict, train: list[dict]) -> tuple[float, int]:
-    target_sport = _primary_value(target.get("props") or [], "sport")
-    peers = [
-        row for row in train
-        if abs((_entry_joint_probability(row) / 100.0) - raw) <= 0.15
-        and _primary_value(row.get("props") or [], "sport") == target_sport
-    ]
-    if len(peers) < 5:
-        peers = [row for row in train if abs((_entry_joint_probability(row) / 100.0) - raw) <= 0.15]
-    prior_strength = 8.0
-    wins = sum(1 for row in peers if row.get("result") == "Win")
-    posterior = ((raw * prior_strength) + wins) / (prior_strength + len(peers))
-    return max(0.01, min(0.99, posterior)), len(peers)
+def _walk_forward_peers(raw: float, counts: Counter, wins: Counter) -> tuple[int, int]:
+    count = won = 0
+    for probability, frequency in counts.items():
+        if abs(probability - raw) <= 0.15:
+            count += frequency
+            won += wins[probability]
+    return count, won
 
 
 def _entry_decision_time(entry: dict):
@@ -495,12 +504,6 @@ def _datetime_value(value):
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
-
-
-def _minimum_datetime():
-    from datetime import datetime, timezone
-
-    return datetime.min.replace(tzinfo=UTC)
 
 
 def _entry_time_key(entry: dict) -> str:

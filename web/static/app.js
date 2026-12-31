@@ -181,8 +181,8 @@ async function placeEntryFromButton(button) {
       control.textContent = labels.get(control);
     });
     syncEntryActionLabels();
-    $("place-entry").disabled = !entryReviewState.lastEntryPayload;
-    $("mobile-place-entry").disabled = state.entryProps.length < 2 || !entryReviewState.lastEntryPayload;
+    $("place-entry").disabled = !entryReviewState.lastEntryPayload || Boolean(entryReviewState.identityConflict);
+    $("mobile-place-entry").disabled = state.entryProps.length < 2 || $("place-entry").disabled;
     if (!placed) window.setTimeout(() => button?.classList.remove("circuit-shimmer"), 160);
   }
 }
@@ -194,6 +194,52 @@ function handleLoadError(error) {
   showRuntimeNotice(`${humanizeErrorText(error?.message || error)}${fileHint}`);
   $("props-status").textContent = "Waiting for app server...";
   console.error(error);
+}
+
+const comparisonLog = new Map();
+
+function recordComparison(screen, props) {
+  const output = $("recommendation-comparison-rows");
+  if (!output) return;
+  for (const prop of props || []) {
+    const offer = prop.provider_offer_id || prop.projection_id || prop.offer_id;
+    const event = prop.provider_event_id || prop.provider_game_id || prop.game_id || prop.event_id;
+    const start = Date.parse(prop.game_time || prop.game_start || prop.scheduled_start);
+    if (!offer || !event || !prop.platform || !prop.player || !prop.stat || !Number.isFinite(start)
+        || prop.line == null || !Number.isFinite(Number(prop.line))) continue;
+    const key = JSON.stringify([prop.platform.toLowerCase(), String(offer), String(event),
+      prop.player.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim(),
+      String(prop.sport || prop.league).toUpperCase(), uploadedStatKey(prop.stat), start,
+      Number(prop.line), (prop.line_offer_type || prop.offer_type || "standard").toLowerCase()]);
+    const record = comparisonLog.get(key) || {label: `${prop.player} · ${prop.stat} ${prop.line} · ${prop.platform} · ${prop.game || ""}`, views: {}};
+    const confidence = screen === "Today" ? window.EdgeIQRecommendationCard?.primaryConfidence(prop) : prop.confidence;
+    record.views[screen] = {
+      direction: prop.direction, projection: prop.projection, confidence,
+      snapshot: prop.recommendation_snapshot_id || "", time: new Date().toLocaleTimeString(),
+    };
+    comparisonLog.delete(key);
+    comparisonLog.set(key, record);
+    if (comparisonLog.size > 60) comparisonLog.delete(comparisonLog.keys().next().value);
+  }
+  if (!comparisonLog.size) return;
+  output.replaceChildren(...[...comparisonLog.values()].reverse().map(({label, views}) => {
+    const block = document.createElement("div");
+    const heading = document.createElement("strong");
+    const values = Object.values(views);
+    const different = values.some(v => v.direction !== values[0].direction || v.projection !== values[0].projection
+      || confidenceLabel(v.confidence) !== confidenceLabel(values[0].confidence));
+    const changed = values.some(v => v.snapshot !== values[0].snapshot);
+    const status = values.length < 2 ? "One screen" : different ? "Different readings"
+      : changed ? "Different snapshots" : "Match";
+    heading.textContent = `${label} · ${status}`;
+    block.append(heading);
+    for (const [name, value] of Object.entries(views)) {
+      const detail = document.createElement("div");
+      detail.textContent = `${name} · ${value.direction} · Projection ${value.projection ?? "unavailable"} · ${confidenceLabel(value.confidence)} · ${value.time} · ${value.snapshot ? "Snapshot " + value.snapshot.slice(-8) : "No snapshot"}`;
+      block.append(detail);
+    }
+    return block;
+  }));
 }
 
 function propPickText(prop) {
@@ -250,9 +296,8 @@ function entryModelScore(entry) {
 
 function highConfidenceCard(entry) {
   const score = Number(entryModelScore(entry));
-  return ((entry.props || []).length > 0
-    && entry.props.every((prop) => Number(prop.confidence) >= 90))
-    || (score >= 90 && score <= 100);
+  return entry.score_version === "entry-analysis-100-v1" && !entry.calibration_sample
+    && score >= 90 && score <= 100 && Number(entry.card_probability) >= 60 && Number(entry.card_probability) <= 100;
 }
 
 function shortPropPickText(prop) {
@@ -361,17 +406,19 @@ function confidenceMovementText(prop) {
   const adjustment = Number(calibration.probability || 0) - Number(calibration.raw_probability || 0);
   if (Math.abs(adjustment) < 0.1) return "";
   const direction = adjustment > 0 ? "up" : "down";
-  return `Why this moved: confidence moved ${direction} ${Math.abs(adjustment).toFixed(1)} pts using ${escapeHtml(calibration.tier || "segment")} calibration from ${Number(calibration.sample_size || 0)} independent results.`;
+  return `After reviewing ${Number(calibration.sample_size || 0)} independent results, EdgeIQ adjusted confidence ${direction} by ${Math.abs(adjustment).toFixed(1)} percentage points.`;
 }
 
 function suggestionMetaRow(suggestion) {
   const props = suggestion?.entry?.props || [];
+  const checked = props.filter(p => p.parlayapi_check === "matched").length;
   return `
     <div class="recommendation-meta-row">
       ${modelTrustBadge(suggestion, props)}
       ${dataStrengthBadges(props)}
     </div>
     ${suggestionKellyBlock(suggestion)}
+    ${checked ? `<p class="subtle">ParlayAPI checked line type and sides for ${checked}/${props.length} picks. Card payout unverified.</p>` : ""}
   `;
 }
 
@@ -381,9 +428,9 @@ function suggestionKellyBlock(suggestion) {
   const stake = preview.stake;
   const label = stake != null ? `Quarter-Kelly estimate ${money(stake)}` : "Kelly estimate unavailable";
   const basis = preview.assumed_multiplier && preview.available_bankroll != null
-    ? `${money(preview.available_bankroll)} available · ${Number(preview.modeled_probability).toFixed(1)}% all-hit · assumed ${Number(preview.assumed_multiplier)}×`
+    ? `The estimate uses ${money(preview.available_bankroll)} in available funds, a ${Number(preview.modeled_probability).toFixed(1)}% chance of every pick hitting and an assumed payout of ${Number(preview.assumed_multiplier)} times the stake.`
     : "";
-  return `<p class="subtle"><strong>${escapeHtml(label)}</strong>${basis ? ` · ${escapeHtml(basis)}` : ""}<br>${escapeHtml(preview.message || "")}</p>`;
+  return `<p class="subtle"><strong>${escapeHtml(label)}.</strong> ${escapeHtml(basis)} ${escapeHtml(preview.message || "")}</p>`;
 }
 
 function quotedQuarterKelly(bankroll, cap, probability, multiplier) {
@@ -394,7 +441,21 @@ function quotedQuarterKelly(bankroll, cap, probability, multiplier) {
 }
 
 function confidenceMoveNotes(props = []) {
-  return (props || [])
+  const feedback = (props || []).map(prop => {
+    const change = prop.forecast_snapshot?.line_feedback;
+    if (!change) return "";
+    const label = `${prop.player}’s ${change.line_type || "posted"} line of ${prop.line} ${prop.stat.toLowerCase().replaceAll(" + ", " and ")}`;
+    const delta = Number(change.adjustment);
+    if (!Number.isFinite(delta)) return "";
+    const before = Number(change.before).toFixed(2);
+    const after = Number(change.after).toFixed(2);
+    const note = change.shared ? `For ${label}, EdgeIQ kept the ${after}% estimate from Today without adjusting it again.`
+      : change.line_type === "unknown" ? `EdgeIQ could not identify the line type for ${prop.player}, so it skipped the adjustment.`
+      : delta === 0 ? `Past results left confidence in ${label} unchanged at ${after}%.`
+      : `Past results ${delta > 0 ? "raised" : "lowered"} confidence in ${label} from ${before}% to ${after}%, a change of ${Math.abs(delta).toFixed(2)} percentage points.`;
+    return `<p class="confidence-move-note">${escapeHtml(note)}</p>`;
+  }).join("");
+  return feedback + (props || [])
     .map(confidenceMovementText)
     .filter(Boolean)
     .slice(0, 2)
@@ -512,6 +573,9 @@ const workspaceLoading = new Set();
 function loadWorkspacePaneData(root, paneName) {
   const workspaceId = root?.dataset.workspace;
   if (!workspaceId) return;
+  if (workspaceId === "results-workspace" && paneName !== "performance") {
+    loadWorkspacePaneData(root, "performance");
+  }
   const key = `${workspaceId}:${paneName}`;
   if (workspaceLoading.has(key)) return;
   const refreshAfterMs = key.startsWith("results-workspace:") ? 60000 : Infinity;
@@ -646,11 +710,14 @@ function setupEntryBuilderSteps() {
 }
 
 function statOptionsForSport(sport, fallback) {
+  const basketball = ["Points", "Rebounds", "Assists", "Points + Rebounds + Assists", "Points + Rebounds",
+    "Points + Assists", "Rebounds + Assists", "Steals + Blocks", "3-Pointers Made", "Steals", "Blocks", "Fantasy Score"];
+  const footballCombos = ["Pass + Rush Yards", "Rush + Rec Yards", "Pass + Rush TDs", "Rush + Rec TDs"];
   const bySport = {
-    NBA: ["Points", "Rebounds", "Assists", "Points + Rebounds + Assists", "3-Pointers Made", "Steals", "Blocks", "Fantasy Score"],
-    WNBA: ["Points", "Rebounds", "Assists", "Points + Rebounds + Assists", "3-Pointers Made", "Steals", "Blocks", "Fantasy Score"],
-    NFL: ["Passing Yards", "Passing TDs", "Passing Attempts", "Rushing Yards", "Rush Attempts", "Receiving Yards", "Receptions", "Targets", "Fantasy Score"],
-    NCAAF: ["Passing Yards", "Passing TDs", "Rushing Yards", "Receiving Yards", "Receptions", "Fantasy Score"],
+    NBA: basketball,
+    WNBA: basketball,
+    NFL: ["Passing Yards", "Passing TDs", "Passing Attempts", "Rushing Yards", "Rush Attempts", "Receiving Yards", "Receptions", "Targets", ...footballCombos, "Fantasy Score"],
+    NCAAF: ["Passing Yards", "Passing TDs", "Rushing Yards", "Receiving Yards", "Receptions", ...footballCombos, "Fantasy Score"],
     MLB: ["Hits", "Runs", "RBIs", "Hits + Runs + RBIs", "Total Bases", "Home Runs", "Pitcher Strikeouts", "Fantasy Score"],
     NHL: ["Goals", "Assists", "Shots on Goal", "Blocked Shots", "Goalie Saves", "Fantasy Score"],
     TENNIS: ["Aces", "Double Faults", "Games Won", "Break Points Won"],
@@ -670,6 +737,63 @@ function updateEntryStatSuggestions() {
   if (!$("prop-stat").value.trim() || $("prop-stat").value === "Points" && !suggestions.includes("Points")) {
     $("prop-stat").value = suggestions[0];
   }
+}
+
+function checkLegIdentity(leg, offers) {
+  const key = value => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const aliases = { PHO: "PHX", GSV: "GS", GSW: "GS", JAC: "JAX", LAS: "LA", LVA: "LA", NYL: "NY" };
+  const team = value => {
+    const code = key(value);
+    return leg.sport === "NFL" && code === "LA" ? "LAR" : aliases[code] || code;
+  };
+  const matchup = value => String(value || "").split(/@|\/|\s+(?:vs\.?|at|-)\s+/i).map(team).sort().join("@");
+  const unknown = "Not verified. Check the player, team and game in the sportsbook.";
+  const conflict = message => ({message, conflict: true});
+  const names = offers.filter(o => key(o.player) === key(leg.player));
+  if (!names.length) return {message: unknown};
+  const id = o => String(o.provider_player_id || o.player_id || "");
+  const matches = names.filter(o => !leg.provider_player_id || !id(o) || id(o) === String(leg.provider_player_id));
+  if (!matches.length) return conflict("Player ID differs from the posted player. Select the player again.");
+  if (new Set(matches.map(id).filter(Boolean)).size > 1) return {message: "Multiple players match this name. Select a posted offer."};
+  const teams = matches.filter(o => o.team && o.game);
+  const sameTeam = teams.filter(o => team(o.team) === team(leg.team));
+  const games = sameTeam.filter(o => matchup(o.game) === matchup(leg.game));
+  const expected = rows => [...new Set(rows.map(o => `${o.team} · ${o.game}`))].slice(0, 3).join("; ");
+  if (!teams.length) return {message: unknown};
+  if (!leg.team || !leg.game) return {message: `Missing team or game. Posted: ${expected(teams)}`};
+  if (!sameTeam.length) return conflict(`Team mismatch: entered ${leg.team}. Posted: ${expected(teams)}`);
+  if (!games.length) return conflict(`Game mismatch: entered ${leg.game}. Posted: ${expected(sameTeam)}`);
+  const timed = games.filter(o => Number.isFinite(Date.parse(o.game_time)));
+  if (!timed.length || !Number.isFinite(Date.parse(leg.game_time))) return {message: "Team and matchup match. Start time not verified."};
+  const exact = timed.filter(o => Math.abs(Date.parse(o.game_time) - Date.parse(leg.game_time)) < 60000);
+  if (!exact.length) return conflict(`Start time mismatch. Posted: ${timed.map(o => formatDateTime(o.game_time)).join("; ")}`);
+  if (leg.provider_event_id && exact.every(o => o.provider_event_id && String(o.provider_event_id) !== String(leg.provider_event_id))) {
+    return conflict("Game ID differs from the posted game. Select the offer again.");
+  }
+  return {message: `Matched · ${leg.team} · ${leg.game}`, matched: true};
+}
+
+let identityReview = null;
+function reviewEntryIdentity(platform, props, refresh = false) {
+  const signature = JSON.stringify([platform, props.map(p => [p.sport,p.player,p.provider_player_id,p.team,p.game,p.game_time,p.provider_event_id])]);
+  if (!refresh && identityReview?.signature === signature) return identityReview.promise;
+  const review = identityReview = {signature, results: null};
+  const requests = new Map();
+  review.promise = Promise.all(props.map(async leg => {
+    const query = new URLSearchParams({sport: leg.sport, platform, player: leg.player});
+    if (!requests.has(String(query))) requests.set(String(query), api(`/api/entries/builder-offers?${query}`, {timeoutMs: 10000}));
+    try {
+      const data = await requests.get(String(query));
+      return checkLegIdentity(leg, data.offers || []);
+    } catch {
+      return {message: "Provider check unavailable. Confirm the player, team and game manually."};
+    }
+  })).then(results => {
+    review.results = results;
+    if (identityReview === review) renderEntryReviewOverview();
+    return results;
+  });
+  return review.promise;
 }
 
 function renderEntryReviewOverview() {
@@ -692,6 +816,23 @@ function renderEntryReviewOverview() {
     <p>${verified}/${state.entryProps.length} legs have provider-backed, end-to-end evidence.</p>
     <p class="subtle">Confirm every line and the displayed payout in the sportsbook before tracking a paid entry.</p>`;
   const ready = Boolean(entryReviewState.lastEntryPayload);
+  if (step === "review" && state.entryProps.some(prop => prop.player && prop.sport)) {
+    reviewEntryIdentity(platform, state.entryProps);
+    const checks = identityReview.results;
+    const panel = document.createElement("details");
+    panel.style.overflowWrap = "anywhere";
+    panel.open = !checks || checks.some(c => !c.matched);
+    const summary = document.createElement("summary");
+    summary.textContent = checks ? `Player & game check · ${checks.filter(c => c.matched).length}/${checks.length} matched · ${checks.filter(c => c.conflict).length} conflicts` : "Checking players and games…";
+    panel.append(summary);
+    checks?.forEach((check, i) => {
+      const row = document.createElement("p");
+      row.textContent = `${state.entryProps[i].player}: ${check.message}`;
+      if (check.conflict) row.style.color = "#ff9a9a";
+      panel.append(row);
+    });
+    overview.append(panel);
+  }
   $("analyze-entry").hidden = step !== "review" || ready;
   $("place-entry").hidden = step !== "review" || !ready;
 }
@@ -800,6 +941,7 @@ function setupProviderGeneratorFilters() {
     let loaded = false;
     let poolSource = "";
     let gamesRequest = 0;
+    let matchupPin = "";
     const selected = new Set();
     const kickoff = (value) => {
       const date = new Date(value);
@@ -831,6 +973,8 @@ function setupProviderGeneratorFilters() {
         return `<label class="generator-game-option"><input type="checkbox" value="${escapeHtml(game.key)}" ${selected.has(game.key) ? "checked" : ""}><span>${escapeHtml(label)}<small>${escapeHtml(game.kickoff)} · ${players} player${players === 1 ? "" : "s"} with supported offers</small></span></label>`;
       }).join("") || `<p class="subtle">${games.length ? "No games at this kickoff time." : "No same-day games in the current provider snapshot. Refresh Providers, then try again."}</p>`;
       gameList.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => checkbox.addEventListener("change", () => {
+        matchupPin = "";
+        delete gameList.dataset.matchupUnavailable;
         if (checkbox.checked && selected.size >= 64) {
           checkbox.checked = false;
           return;
@@ -843,6 +987,8 @@ function setupProviderGeneratorFilters() {
     sportSelect.addEventListener("change", () => {
       statSelect.value = "";
       updateStats();
+      matchupPin = "";
+      delete gameList.dataset.matchupUnavailable;
       games = [];
       loaded = false;
       poolSource = "";
@@ -863,6 +1009,8 @@ function setupProviderGeneratorFilters() {
       });
     }
     timeSelect.addEventListener("change", () => {
+      matchupPin = "";
+      delete gameList.dataset.matchupUnavailable;
       selected.clear();
       if (timeSelect.value) {
         games.filter((game) => game.kickoff === timeSelect.value).slice(0, 64).forEach((game) => selected.add(game.key));
@@ -871,6 +1019,8 @@ function setupProviderGeneratorFilters() {
       renderGames();
     });
     document.querySelector(`[data-select-generator-games="${key}"]`)?.addEventListener("click", () => {
+      matchupPin = "";
+      delete gameList.dataset.matchupUnavailable;
       games.filter((game) => !timeSelect.value || game.kickoff === timeSelect.value).forEach((game) => {
         if (selected.size < 64) selected.add(game.key);
       });
@@ -878,6 +1028,8 @@ function setupProviderGeneratorFilters() {
       renderGames();
     });
     document.querySelector(`[data-clear-generator-games="${key}"]`)?.addEventListener("click", () => {
+      matchupPin = "";
+      delete gameList.dataset.matchupUnavailable;
       selected.clear();
       updateSummary();
       renderGames();
@@ -911,6 +1063,13 @@ function setupProviderGeneratorFilters() {
           (unsupported ? ` Listed offers not counted: ${unsupported} (missing player or line, or unsupported stat).` : "");
         games = (data.games || []).map((game) => ({ ...game, kickoff: kickoff(game.game_time) }));
         loaded = true;
+        const available = new Set(games.map((game) => game.key));
+        if (matchupPin) {
+          selected.clear();
+          if (available.has(matchupPin)) selected.add(matchupPin);
+          gameList.dataset.matchupUnavailable = available.has(matchupPin) ? "" : "true";
+          if (!selected.size) coverage.textContent = "No matching offers for this game and your filters. Change filters or explicitly clear the game.";
+        }
         const times = [...new Set(games.map((game) => game.kickoff))];
         const previousTime = timeSelect.value;
         timeSelect.innerHTML = '<option value="">All kickoff times</option>' + times.map((time) =>
@@ -929,6 +1088,7 @@ function setupProviderGeneratorFilters() {
         coverage.textContent = "Offer coverage unavailable. Try Load Games again.";
         games = [];
         loaded = false;
+        if (matchupPin) gameList.dataset.matchupUnavailable = "true";
         updateSummary();
         gameList.innerHTML = `<p class="subtle">Could not load today’s games: ${escapeHtml(humanizeErrorText(error.message))}</p>`;
         if (picker && openPicker) picker.open = true;
@@ -940,6 +1100,15 @@ function setupProviderGeneratorFilters() {
       }
     };
     button.addEventListener("click", () => loadGames());
+    document.addEventListener("edgeiq:game-to-generator", (event) => {
+      if (event.detail.key !== key) return;
+      if (![...sportSelect.options].some((option) => option.value === event.detail.sport)) return;
+      sportSelect.value = event.detail.sport;
+      sportSelect.dispatchEvent(new Event("change"));
+      matchupPin = event.detail.gameKey || "__unmatched__";
+      gameList.dataset.matchupUnavailable = "true";
+      void loadGames(true);
+    });
     document.querySelector(`[data-provider-generator-tab="${key}"]`)?.addEventListener("click", () => {
       if (!loaded && !button.disabled) void loadGames(false);
     });
@@ -1139,7 +1308,7 @@ function setView(viewId, { showBuilder = false } = {}) {
     button.setAttribute("aria-current", "page");
   });
   const navButton = document.querySelector(`[data-view="${viewId}"]`);
-  const titles = { dashboard: "Today", games: "Games", entries: "Entry", performance: "Results", analysis: "Research", systems: "System + Settings", tools: "Ask EdgeIQ", bets: "Results · Ledger" };
+  const titles = { dashboard: "Today", games: "Games", entries: "Entry", performance: "Results", analysis: "Research", systems: "System + Settings", tools: "Ask EdgeIQ", bets: "Results · Ledger", "best-lines": "Best Lines" };
   $("view-title").textContent = titles[viewId] || navButton?.textContent || viewId;
   if (state.providerHealth) renderGlobalHealthStrip(state.providerHealth.providers, state.providerHealth.summary, state.providerHealth.operations);
   loadViewData(viewId);
@@ -1154,17 +1323,31 @@ document.addEventListener("edgeiq:game-to-props", (event) => {
   const sport = String(event.detail?.sport || "");
   const game = String(event.detail?.game || "");
   if (!sport || !game) return;
-  document.querySelector('[data-display-mode="advanced"]')?.click();
   setView("analysis");
   $("research-context-sport").value = sport;
   $("research-context-player").value = "";
   $("research-context-stat").value = "";
   $("research-context-line").value = "";
-  loadResearchMatchup(sport, game);
+  loadResearchMatchup(sport, game, event.detail?.start);
 });
 
-async function loadResearchMatchup(sport, game) {
-  const active = { sport, game, offers: [] };
+document.addEventListener("edgeiq:build-for-game", (event) => {
+  const { sport, offers } = event.detail;
+  const key = document.querySelector("[data-provider-generator-tab].active")?.dataset.providerGeneratorTab || "prizepicks";
+  const platform = { prizepicks: "PrizePicks", underdog: "Underdog", draftkings: "DraftKings Pick6", sleeper: "Sleeper" }[key];
+  const keys = [...new Set(offers.filter((offer) => offer.platform === platform).map((offer) => offer.generator_key).filter(Boolean))];
+  document.querySelector('[data-display-mode="advanced"]')?.click();
+  setView("entries");
+  document.querySelector('[data-entry-mode="generate"]')?.click();
+  document.querySelector('[data-workspace="entry-generator"] [data-workspace-tab="best"]')?.click();
+  document.querySelector(`[data-provider-generator-tab="${key}"]`)?.click();
+  document.dispatchEvent(new CustomEvent("edgeiq:game-to-generator", {
+    detail: { key, sport, gameKey: keys.length === 1 ? keys[0] : "" },
+  }));
+});
+
+async function loadResearchMatchup(sport, game, start = "") {
+  const active = { sport, game, start, offers: [] };
   researchMatchup = active;
   const picker = $("research-matchup-player");
   $("research-matchup-filter").hidden = false;
@@ -1185,7 +1368,9 @@ async function loadResearchMatchup(sport, game) {
     refreshResearchSuggestions();
   }
   try {
-    const data = await api(`/api/research/matchup-offers?sport=${encodeURIComponent(sport)}&game=${encodeURIComponent(game)}`);
+    const query = new URLSearchParams({sport, game});
+    if (start) query.set("start", start);
+    const data = await api(`/api/research/matchup-offers?${query}`);
     if (researchMatchup !== active) return;
     renderOffers(data.offers || [], "cached offers");
   } catch {
@@ -1194,7 +1379,8 @@ async function loadResearchMatchup(sport, game) {
         .map((part) => part.replace(/[^A-Z0-9]/g, "")).sort().join("@");
       const matchupKey = key(game);
       const offers = researchCandidates(true).filter((row) =>
-        row.sport === sport && matchupKey.includes("@") && key(row.game) === matchupKey);
+        row.sport === sport && matchupKey.includes("@") && key(row.game) === matchupKey
+        && (!start || Math.abs(Date.parse(row.game_time) - Date.parse(start)) <= 1800000));
       if (offers.length) {
         renderOffers(offers, "the saved briefing");
         return;
@@ -1216,6 +1402,10 @@ function clearResearchMatchup() {
 }
 
 function loadViewData(viewId) {
+  if (viewId === "games") {
+    window.EdgeIQGames?.selectSportFromBriefing(state.dailyBriefing);
+    return window.EdgeIQGames?.load(false);
+  }
   if (state.loadedViews.has(viewId)) return;
   state.loadedViews.add(viewId);
   const tasks = {
@@ -1226,10 +1416,6 @@ function loadViewData(viewId) {
     entries: [loadLossProtection, loadPreferences],
     analysis: [],
     systems: [loadRuntimeStatus, loadDataHealth, loadNotifications, loadProductAnalytics, loadDeployReadiness, loadRefreshSchedule],
-    games: [() => {
-      window.EdgeIQGames?.selectSportFromBriefing(state.dailyBriefing);
-      return window.EdgeIQGames?.load(false);
-    }],
   }[viewId] || [];
   if (!tasks.length) return;
   Promise.allSettled(tasks.map((task) => task())).then((results) => {
@@ -1257,11 +1443,20 @@ function loadViewData(viewId) {
 function renderStats(stats) {
   const monthly = stats.monthly_performance || stats;
   const accuracy = monthly.recommendation_accuracy || {};
-  const allAccuracy = accuracy.all_evaluated || {};
+  const allAccuracy = accuracy.recommendations || accuracy.all_evaluated || {};
+  const samples = accuracy.calibration_samples || {};
+  const builder = accuracy.builder_cards || {};
   const scoreVersions = Object.entries(accuracy.high_score_by_version || {});
-  const outcomeAudit = accuracy.outcome_audit || {};
+  const outcomeAudit = accuracy.recommendation_outcomes || accuracy.outcome_audit || {};
   const legs = outcomeAudit.verified_legs || {};
   const legDecisions = Number(legs.wins || 0) + Number(legs.losses || 0);
+  const standard = accuracy.recommendation_standard_lines || accuracy.standard_lines || {};
+  const standardRate = (record, label) => {
+    const wins = Number(record?.wins || 0);
+    const decisions = wins + Number(record?.losses || 0);
+    return `<div><strong>${decisions ? pct(100 * wins / decisions) : "No decisions"}</strong>
+      <span>${label} · ${wins} / ${decisions}</span></div>`;
+  };
   const paper = monthly.paper || {};
   if ($("today-performance-period")) {
     $("today-performance-period").textContent = `${monthly.label || "This month"} results · live bankroll and exposure`;
@@ -1298,12 +1493,12 @@ function renderStats(stats) {
     <div class="recommendation-accuracy-header">
       <div>
         <h2>EdgeIQ Recommendation Accuracy</h2>
-        <p>${escapeHtml(monthly.label || "This month")} · Entry Builder and generated cards</p>
+        <p>${escapeHtml(monthly.label || "This month")} · Cards placed this month</p>
       </div>
     </div>
-    <div class="recommendation-accuracy-cohorts">
-      <section class="recommendation-accuracy-cohort" aria-label="All evaluated recommendations this month">
-        <div class="recommendation-cohort-heading"><h3>All evaluated cards</h3><strong>${Number(allAccuracy.decisions || 0) ? pct(allAccuracy.accuracy || 0) : "No results yet"}</strong></div>
+    <div class="recommendation-accuracy-cohorts accuracy-sources">
+      <section class="recommendation-accuracy-cohort" aria-label="EdgeIQ recommendations this month">
+        <div class="recommendation-cohort-heading"><h3>${accuracy.recommendations ? "EdgeIQ recommendations" : "All evaluated cards"}</h3><strong>${Number(allAccuracy.decisions || 0) ? pct(allAccuracy.accuracy || 0) : "No results yet"}</strong></div>
         <div class="accuracy-grid">
           <div><strong>${allAccuracy.wins || 0}-${allAccuracy.losses || 0}</strong><span>Win/Loss</span></div>
           <div><strong>${allAccuracy.pending || 0}</strong><span>Pending</span></div>
@@ -1316,7 +1511,38 @@ function renderStats(stats) {
         <p>${legs.wins || 0} hits / ${legDecisions} distinct props · ${legs.conflicts || 0} conflicting results excluded</p>
       </section>
     </div>
-    <details><summary>High EdgeIQ score 90+ by score version</summary>
+    <div class="recommendation-accuracy-cohorts accuracy-sources">
+      ${[["Automatic calibration samples", samples], ["Other evaluated cards", builder]].map(([name, record]) => `
+        <section class="recommendation-accuracy-cohort">
+          <h3>${name}</h3>
+          <p>${record.wins || 0}–${record.losses || 0} · ${record.decisions ? pct(record.accuracy) : "No decisions"} · ${record.pending || 0} pending · ${record.pushes || 0} pushes</p>
+        </section>`).join("")}
+    </div>
+    <h3>EdgeIQ Standard Lines <small class="subtle">${escapeHtml(monthly.label || "This month")}</small></h3>
+    <p class="subtle">EdgeIQ recommendations placed this month. Props count once per mode, even on losing cards. Card wins use the settled result and require standard lines on every leg.</p>
+    <div class="recommendation-accuracy-cohorts standard-line-summary">
+      ${["paper", "paid"].map(mode => {
+        const row = standard[mode] || {};
+        return `<section class="recommendation-accuracy-cohort">
+          <h3>${mode === "paper" ? "Paper" : "Paid"}</h3>
+          <div class="accuracy-grid">
+            ${standardRate(row.props, "Verified prop hits")}
+            ${standardRate(row.cards, "Full-card wins")}
+          </div>
+          <p>${row.cards?.pending || 0} pending · ${row.cards?.pushes || 0} pushes · ${row.cards?.mixed_excluded || 0} nonstandard cards excluded</p>
+        </section>`;
+      }).join("")}
+    </div>
+    <details><summary>Standard lines · automatic calibration samples</summary>
+      ${["paper", "paid"].map(mode => {
+        const row = accuracy.sample_standard_lines?.[mode] || {};
+        return `<h3>${mode === "paper" ? "Paper" : "Paid"}</h3><div class="accuracy-grid">
+          ${standardRate(row.props, "Verified prop hits")}${standardRate(row.cards, "Full-card wins")}</div>`;
+      }).join("")}
+    </details>
+    <details><summary>High EdgeIQ score 90+ · reviewed cards</summary>
+      <p>Recommendations: ${accuracy.reviewed_high_recommendations?.wins || 0}–${accuracy.reviewed_high_recommendations?.losses || 0} · Calibration samples: ${accuracy.reviewed_high_samples?.wins || 0}–${accuracy.reviewed_high_samples?.losses || 0}</p>
+      <p>Historical scores by version, all sources</p>
       ${scoreVersions.length ? `<ul>${scoreVersions.map(([version, record]) => `<li>${escapeHtml(version)}: ${record.wins}–${record.losses} · ${record.decisions ? pct(record.accuracy) : "No decisions"}</li>`).join("")}</ul>` : "<p>No comparable 90–100 scores yet.</p>"}
       <p>${accuracy.high_score_out_of_scale?.tracked || 0} cards scored above 100 are excluded from these comparisons.</p>
     </details>
@@ -1326,7 +1552,7 @@ function renderStats(stats) {
       <p>All-hit calibration excludes cards with voids, pushes, or unverified legs. It is not a payout win rate.</p>
       <ul>${(outcomeAudit.all_hit_calibration || []).map((row) => `<li>${escapeHtml(row.mode)} · ${row.legs} legs: ${pct(row.predicted_pct)} estimated, ${pct(row.observed_pct)} all hit · ${row.samples} cards · Brier ${row.brier}</li>`).join("")}</ul>
     </details>
-    <p class="subtle">High EdgeIQ score is a ranking, not a 90% hit probability. It includes entries placed this month with a saved card score. Complete-card probabilities and all confidence buckets remain in calibration. Paper calibration: ${pct(paper.accuracy || 0)} from ${paper.decisions || 0} settled decisions.</p>
+    <p class="subtle">A reviewed score is not a hit probability. Historical generator ranks are not reviewed scores. All confidence buckets remain in calibration. Paper calibration: ${pct(paper.accuracy || 0)} from ${paper.decisions || 0} settled decisions.</p>
   `;
 }
 
@@ -1657,6 +1883,9 @@ function renderRecoveryProgress(protection) {
 }
 
 function renderDailyBriefing(data) {
+  recordComparison("Today", (data.top_opportunities || []).map(prop => ({
+    ...prop, recommendation_snapshot_id: prop.recommendation_snapshot_id || data.recommendation_snapshot_id,
+  })));
   marketState.opportunitySelections.clear();
   const changeOutput = $("slate-change-output");
   if (changeOutput) changeOutput.innerHTML = window.EdgeIQSlateChanges?.render(data.slate_changes) || "Change details are unavailable. Refresh Today to try again.";
@@ -1704,7 +1933,6 @@ function renderDailyBriefing(data) {
   const selectedSportHealth = data.selected_sport_health || null;
   const currentOfferCount = providerAvailability.reduce((total, provider) => total + Number(provider.today_count || 0), 0);
   const verifiedOfferCount = Number(data.summary?.confirmed_props || 0);
-  const displayedOfferCount = verifiedOfferCount || currentOfferCount;
   const unavailableProviders = providerAvailability.filter((provider) =>
     provider.last_attempt_at && Number(provider.verified_count || 0) === 0);
   const protection = data.loss_protection || {};
@@ -1740,13 +1968,14 @@ function renderDailyBriefing(data) {
     </div>
     <div class="briefing-terminal advanced-briefing-detail">
       <div class="briefing-terminal-main">
-        <div class="briefing-terminal-kicker">Decision-ready board</div>
-        <div class="briefing-terminal-number">${displayedOfferCount.toLocaleString()}</div>
-        <div class="briefing-terminal-label">${verifiedOfferCount ? "verified offers available" : "current provider offers found"}</div>
+        <div class="briefing-terminal-kicker">Offer coverage</div>
+        <div class="briefing-terminal-number">${readinessCounts.ready.toLocaleString()}</div>
+        <div class="briefing-terminal-label">Ranked picks ready to add</div>
+        <p>${currentOfferCount.toLocaleString()} provider offers · ${verifiedOfferCount.toLocaleString()} trackable offers in this scan</p>
         <p>${verifiedOfferCount
           ? `${Number(data.summary?.excluded_props || 0).toLocaleString()} offers excluded by freshness, identity, market, or evidence checks.`
           : currentOfferCount
-            ? "No current offer is verified for automatic settlement yet. The research slate remains available below."
+            ? "No trackable offers in this scan. Provider inventory is still available for research."
             : "No current provider offers were returned for this filter. Refresh providers or change the sport."
         }</p>
       </div>
@@ -1796,7 +2025,7 @@ function renderDailyBriefing(data) {
         <div class="today-coverage-heading">
           <div>
             <strong>Available today</strong>
-            <span>Current offers and end-to-end verified coverage by sport.</span>
+            <span>Provider inventory by sport. A tracking path does not mean a pick is ready to add.</span>
           </div>
         </div>
         <div class="today-coverage-grid">
@@ -1804,10 +2033,10 @@ function renderDailyBriefing(data) {
             <div class="today-coverage-row">
               <div>
                 <strong>${escapeHtml(row.sport)}</strong>
-                <span>${Number(row.verified_count || 0).toLocaleString()} verified · ${Number(row.today_count || 0).toLocaleString()} current</span>
+                <span>${Number(row.today_count || 0).toLocaleString()} provider offers · ${Number(row.verified_count || 0).toLocaleString()} with a tracking path</span>
                 <small>${escapeHtml((row.providers || []).map((provider) => provider.name).join(" · "))}</small>
               </div>
-              <button class="secondary compact" data-today-coverage="${index}">${escapeHtml(row.action_label || "View board")}</button>
+                <button class="secondary compact" data-today-coverage="${index}">View ${escapeHtml(row.sport)} board</button>
             </div>
           `).join("")}
         </div>
@@ -1826,7 +2055,7 @@ function renderDailyBriefing(data) {
           `).join("") : `
             <div class="slate-tile">
               <strong>${Number(data.summary?.confirmed_props || 0).toLocaleString()}</strong>
-              <span>Confirmed Props</span>
+              <span>Trackable offers in scan</span>
               <small>${Number(data.summary?.excluded_props || 0).toLocaleString()} filtered</small>
             </div>
           `}
@@ -1841,7 +2070,7 @@ function renderDailyBriefing(data) {
           </div>
           <div>
             <strong>${ev > 0 ? "+" : ""}${pct(ev)}</strong>
-            <span>Expected Value</span>
+            <span>Estimated EV</span>
           </div>
         </div>
         <div class="briefing-section-title compact-title">Suggested Entries</div>
@@ -1941,7 +2170,7 @@ function renderDailyBriefing(data) {
       <span>Bankroll ${money(data.summary?.bankroll)}</span>
       <span>Month ${money(data.summary?.monthly_profit)} · ${pct(data.summary?.monthly_roi)}</span>
       <span>${betCount} paid · ${watchCount} watch · ${avoidCount} no-bet</span>
-      <span>${Number(data.summary?.confirmed_props || 0).toLocaleString()} confirmed</span>
+      <span>${Number(data.summary?.confirmed_props || 0).toLocaleString()} trackable in scan</span>
       <span>${Number(data.summary?.excluded_props || 0).toLocaleString()} filtered</span>
     </div>
     <div class="games-today-panel">
@@ -3377,7 +3606,7 @@ function sendSelectedTrendingProps(replace = false) {
   renderEntryPropsFromAnalyzed(transfer.props);
   if (replace) {
     $("entry-payout-type").value = "standard";
-    $("entry-payout-schedule").value = "";
+    clearEntryPayoutQuote();
     $("entry-multiplier").value = String(providerBaseMultiplier(selected[0].platform, transfer.props.length) || 1);
   }
   if ((replace || selected.some((prop) => !prop.forecast_paid_eligible)) && $("entry-mode")) {
@@ -3813,7 +4042,7 @@ function syncMobileSlip() {
       <small>${prop.line} · ${prop.projection == null ? "Auto" : prop.projection}</small>
     </div>
   `).join("") || `<p class="subtle">Load a recommendation or add props from the board.</p>`;
-  $("mobile-place-entry").disabled = count < 2 || entryReviewState.placementInFlight || !entryReviewState.lastEntryPayload;
+  $("mobile-place-entry").disabled = count < 2 || entryReviewState.placementInFlight || !entryReviewState.lastEntryPayload || Boolean(entryReviewState.identityConflict);
   syncEntryActionLabels();
   if ($("entry-wager").value && !$("mobile-slip-wager").value) $("mobile-slip-wager").value = $("entry-wager").value;
   if ($("entry-multiplier").value && !$("mobile-slip-multiplier").value) $("mobile-slip-multiplier").value = $("entry-multiplier").value;
@@ -4046,20 +4275,31 @@ async function loadAskParlayGames() {
   }
 }
 
-async function askAiParlay() {
+async function askAiParlay(retry = null) {
   const sequence = ++askEntrySequence;
   $("ai-parlay-status").textContent = "Finding today's best fit...";
   $("ai-parlay-response").classList.add("muted-card");
   $("ai-parlay-response").textContent = "Scoring candidates, checking risk, and looking for clean alternatives...";
-  const request = {
+  const request = retry || {
       message: $("ai-parlay-input").value || "you need a parlay?",
       platform: askParlayPlatform(),
       sport: $("props-sport").value,
       standard_only: $("ai-parlay-standard").checked,
+      positive_ev_3x: $("ai-parlay-ev").checked,
+      ...($("ai-parlay-ev").checked ? { sport: "NBA", leg_count: 2 } : {}),
       game_keys: $("ai-parlay-games").dataset.platform === askParlayPlatform()
         ? [...$("ai-parlay-games").querySelectorAll("input:checked")].map((input) => input.value) : [],
   };
-  const data = await api("/api/ai/parlay-chat", { method: "POST", body: JSON.stringify(request) });
+  let data;
+  try {
+    data = await api("/api/ai/parlay-chat", { method: "POST", body: JSON.stringify(request),
+      ...(request.positive_ev_3x ? { timeoutMs: 180000 } : {}) });
+  } catch (error) {
+    if (sequence !== askEntrySequence) return;
+    $("ai-parlay-status").textContent = "Search unavailable";
+    $("ai-parlay-response").textContent = humanErrorMessage(error, "Try again. Your draft is unchanged.");
+    return;
+  }
   if (sequence !== askEntrySequence) return;
   askEntryRequest = request;
   state.lastAiRecommendation = data;
@@ -4070,6 +4310,41 @@ async function askAiParlay() {
   renderAiParlayResponse(data);
 }
 
+function plainMatchup(value, sport) {
+  const teams = {
+    NBA: {ATL:"Atlanta", BOS:"Boston", BKN:"Brooklyn", CHA:"Charlotte", CHI:"Chicago", CLE:"Cleveland",
+      DAL:"Dallas", DEN:"Denver", DET:"Detroit", GS:"Golden State", GSW:"Golden State", HOU:"Houston",
+      IND:"Indiana", LAC:"Los Angeles Clippers", LAL:"Los Angeles Lakers", MEM:"Memphis", MIA:"Miami",
+      MIL:"Milwaukee", MIN:"Minnesota", NO:"New Orleans", NOP:"New Orleans", NY:"New York", NYK:"New York",
+      OKC:"Oklahoma City", ORL:"Orlando", PHI:"Philadelphia", PHX:"Phoenix", PHO:"Phoenix", POR:"Portland",
+      SAC:"Sacramento", SA:"San Antonio", SAS:"San Antonio", TOR:"Toronto", UTA:"Utah", WAS:"Washington"},
+    NFL: {ARI:"Arizona", ATL:"Atlanta", BAL:"Baltimore", BUF:"Buffalo", CAR:"Carolina", CHI:"Chicago",
+      CIN:"Cincinnati", CLE:"Cleveland", DAL:"Dallas", DEN:"Denver", DET:"Detroit", GB:"Green Bay",
+      HOU:"Houston", IND:"Indianapolis", JAX:"Jacksonville", JAC:"Jacksonville", KC:"Kansas City",
+      LAC:"Los Angeles Chargers", LAR:"Los Angeles Rams", LV:"Las Vegas", MIA:"Miami", MIN:"Minnesota",
+      NE:"New England", NO:"New Orleans", NYG:"New York Giants", NYJ:"New York Jets", PHI:"Philadelphia",
+      PIT:"Pittsburgh", SEA:"Seattle", SF:"San Francisco", TB:"Tampa Bay", TEN:"Tennessee", WAS:"Washington"},
+  }[sport];
+  const name = code => teams?.[code] || code;
+  return String(value || "").replace(/\b([A-Z]{2,4})\s*@\s*([A-Z]{2,4})\b/g, (_, away, home) => `${name(away)} at ${name(home)}`)
+    .replace(/\b(against|versus|vs\.?)\s+([A-Z]{2,4})\b/g, (_, prefix, code) => `${prefix} ${name(code)}`);
+}
+
+function explanationProse(values, sport) {
+  return (Array.isArray(values) ? values : [values]).map(value => {
+    const text = humanizeCopilotText(String(value || "")
+      .replace(/(?:^|\n)\s*(?:[•*-]|\d+[.)])\s+/g, " ")
+      .replace(/\bDirection:\s*(Over|Under)\b/gi, "$1.")
+      .replace(/\bMain risk:\s*/gi, "The main risk is ")
+      .replace(/\bContext:\s*/gi, "Consider this: "));
+    const prose = plainMatchup(text, sport)
+      .replace(/\b(\d+(?:\.\d+)?)\s*(?:pp|pts)\b\.?/gi, "$1 percentage points")
+      .replace(/\bPRA\b/g, "points, rebounds and assists")
+      .replace(/\s*\+\s*(?=assists|rebounds)/gi, " and ");
+    return prose && !/[.!?]$/.test(prose) ? prose + "." : prose;
+  }).filter(Boolean).join(" ");
+}
+
 function renderAiParlayResponse(data) {
   const suggestion = data.suggestion;
   const props = suggestion?.entry?.props || [];
@@ -4078,6 +4353,7 @@ function renderAiParlayResponse(data) {
   const alternatives = data.alternatives || [];
   $("ai-parlay-response").innerHTML = `
     <div class="ai-answer-header">
+      ${data.request?.positive_ev_3x ? '<span class="status-pill status-available">3× assumed · verify payout in PrizePicks</span>' : ""}
       <span class="status-pill status-connected">${escapeHtml(data.request?.risk_profile || "balanced")}</span>
       <span class="status-pill ${data.request?.confirmed_only ? "status-connected" : "status-degraded"}">${data.request?.confirmed_only ? "confirmed board" : escapeHtml(data.search?.source || "provider board")}</span>
       <span class="status-pill status-available">${escapeHtml(data.request?.sport_label || "All Sports")}</span>
@@ -4086,7 +4362,8 @@ function renderAiParlayResponse(data) {
       ${data.request?.game_keys?.length ? `<span class="status-pill status-available">${data.request.game_keys.length} selected games</span>` : ""}
     </div>
     ${suggestion && data.search?.relaxed ? '<p class="warning">The initial search found no card. This alternative uses looser risk and correlation filters.</p>' : ""}
-    <p>${escapeHtml(data.message)}</p>
+    <p>${escapeHtml(explanationProse(data.message, data.request?.sport || props[0]?.sport))}</p>
+    ${!suggestion && data.search?.can_try_balanced ? '<button type="button" class="secondary" id="ask-try-balanced">Try balanced cards</button>' : ""}
     ${!suggestion && Number.isInteger(data.search?.filtered_offer_count) ? `<p class="subtle">${data.search.filtered_offer_count} matching offers before card checks.</p>` : ""}
     ${suggestion ? `
       <div class="ai-slip-summary">
@@ -4094,6 +4371,7 @@ function renderAiParlayResponse(data) {
           <strong>${escapeHtml(suggestion.grade || "-")} · ${escapeHtml(suggestion.action || "Recommendation")}</strong>
           <p>${escapeHtml(suggestion.leg_count || props.length)} legs · ${escapeHtml(suggestion.risk_tier || "Standard")} · score ${Number(data.local_model?.selected_score || suggestion.score || 0).toFixed(1)}</p>
           ${suggestionMetaRow(suggestion)}
+          ${suggestion.preview_3x ? `<p>${suggestion.preview_3x.all_hit_probability}% chance both hit · +${suggestion.preview_3x.expected_value}% EV at 3×</p>` : ""}
           ${confidenceMoveNotes(props)}
         </div>
         <button class="secondary" data-load-ai-suggestion="0">Load Paper Draft</button>
@@ -4104,7 +4382,7 @@ function renderAiParlayResponse(data) {
           <div class="ai-leg-row">
             <strong>${escapeHtml(prop.player)}</strong>
             <span>${directionBadge(prop.direction || "Over")} ${escapeHtml(prop.stat)} ${escapeHtml(prop.line ?? "")}</span>
-            <small>${escapeHtml(prop.sport || "")}${prop.game ? ` · ${escapeHtml(prop.game)}` : ""}</small>
+            <small>${escapeHtml(prop.sport || "")}${prop.game ? ` · ${escapeHtml(plainMatchup(prop.game, prop.sport))}` : ""}</small>
             ${prop.revision_pick_key ? `<label><input type="checkbox" data-keep-ai-leg="${index}"> Keep leg ${index + 1}</label>` : ""}
           </div>
         `).join("")}
@@ -4117,11 +4395,11 @@ function renderAiParlayResponse(data) {
     ${suggestion ? `<div class="ai-reason-grid">
       <div>
         <strong>Why this one</strong>
-        ${(reasons.length ? reasons : ["Best available blend of confidence, edge, and data quality."]).map((reason) => `<p>${escapeHtml(reason)}</p>`).join("")}
+        <p>${escapeHtml(explanationProse(reasons.length ? reasons : "This card ranked highest for its projected edge, confidence and data quality."))}</p>
       </div>
       <div>
         <strong>Watchouts</strong>
-        ${(cautions.length ? cautions : ["Recheck injuries, game time, and line movement before placing."]).map((caution) => `<p>${escapeHtml(caution)}</p>`).join("")}
+        <p>${escapeHtml(explanationProse(cautions.length ? cautions : "Check for injuries and line changes before placing the card."))}</p>
       </div>
     </div>` : ""}
     ${alternatives.length ? `
@@ -4131,6 +4409,7 @@ function renderAiParlayResponse(data) {
           <button class="secondary ai-alt-button" data-load-ai-suggestion="${index + 1}">
             <span>${escapeHtml(candidate.grade || "-")} · ${escapeHtml(candidate.leg_count)} legs · ${escapeHtml((candidate.entry?.props || []).map((prop) => prop.player).join(", "))}</span>
             ${modelTrustBadge(candidate, candidate.entry?.props || [])}
+            ${candidate.preview_3x ? `<span>+${candidate.preview_3x.expected_value}% EV at 3× · ${candidate.preview_3x.all_hit_probability}% chance both hit</span>` : ""}
             ${candidate.kelly_scenario?.stake != null ? `<span>Quarter-Kelly estimate ${escapeHtml(money(candidate.kelly_scenario.stake))}</span>` : ""}
           </button>
         `).join("")}
@@ -4138,6 +4417,9 @@ function renderAiParlayResponse(data) {
     ` : ""}
   `;
   const loadable = [suggestion, ...alternatives].filter(Boolean);
+  $("ask-try-balanced")?.addEventListener("click", () => {
+    if (askEntryRequest) askAiParlay({ ...askEntryRequest, try_balanced: true });
+  });
   document.querySelectorAll("[data-load-ai-suggestion]").forEach((button) => {
     button.addEventListener("click", () => {
       const selected = loadable[Number(button.dataset.loadAiSuggestion)];
@@ -4145,6 +4427,11 @@ function renderAiParlayResponse(data) {
       if (state.entryProps.length && !window.confirm("Replace the current Entry Builder draft with this paper card?")) return;
       $("entry-mode").value = "paper";
       renderEntryPropsFromAnalyzed(selected.entry.props);
+      if (selected.preview_3x) {
+        $("entry-payout-type").value = "standard";
+        syncEntryPayoutTiers();
+        clearEntryPayoutQuote();
+      }
       state.recommendationOrigin = true;
       setView("entries", { showBuilder: true });
       $("entry-status").textContent = "Paper draft loaded from Ask EdgeIQ. Analyze it before saving.";
@@ -4171,7 +4458,8 @@ function renderAiParlayResponse(data) {
       replaced_picks: props.filter((_, index) => !kept.has(index)).map((prop) => prop.revision_pick_key),
     };
     try {
-      const revised = await api("/api/ai/parlay-chat", { method: "POST", body: JSON.stringify(request) });
+      const revised = await api("/api/ai/parlay-chat", { method: "POST", body: JSON.stringify(request),
+        ...(request.positive_ev_3x ? { timeoutMs: 180000 } : {}) });
       if (sequence !== askEntrySequence) return;
       if (!revised.suggestion) {
         status.textContent = revised.message;
@@ -4263,16 +4551,16 @@ function renderCopilotResponse(data) {
       <span class="subtle">${escapeHtml(data.model || "")}</span>
     </div>
     <section class="copilot-decision-brief">
-      <div class="copilot-bottom-line"><span>Bottom line</span><h3>${escapeHtml(humanizeCopilotText(response.recommendation || "Evidence review"))}</h3><p>${escapeHtml(humanizeCopilotText(response.answer || "No answer was available."))}</p></div>
+      <div class="copilot-bottom-line"><span>Bottom line</span><h3>${escapeHtml(humanizeCopilotText(response.recommendation || "Evidence review"))}</h3><p>${escapeHtml(explanationProse(response.answer || "No answer was available."))}</p></div>
       <div class="copilot-brief-grid ${quick ? "copilot-brief-quick" : ""}">
         ${quick ? "" : `
-        <div><strong>Why</strong><ul>${(response.supporting_evidence || []).slice(0, 4).map((row) => `<li>${escapeHtml(humanizeCopilotText(row))}</li>`).join("") || "<li>No verified support was returned.</li>"}</ul></div>
+        <div><strong>Why</strong><p>${escapeHtml(explanationProse((response.supporting_evidence || []).slice(0, 4)) || "No verified evidence was available.")}</p></div>
         `}
         <div><strong>What could go wrong</strong><p>${escapeHtml(humanizeCopilotText(response.counterargument || "No counterargument was returned."))}</p></div>
         ${quick ? "" : `
         <div><strong>Suggested action</strong><p>${escapeHtml(humanizeCopilotText(response.suggested_correction || "No correction was suggested."))}</p></div>
         `}
-        <div><strong>Still unknown</strong><ul>${(response.missing_information || []).slice(0, 4).map((row) => `<li>${escapeHtml(humanizeCopilotText(row))}</li>`).join("") || "<li>No important gaps were reported.</li>"}</ul></div>
+        <div><strong>Still unknown</strong><p>${escapeHtml(explanationProse((response.missing_information || []).slice(0, 4)) || "No important gaps were reported.")}</p></div>
       </div>
     </section>
     ${copilotResponseMode === "quant" ? `<div class="copilot-quant-facts"><strong>Recorded figures</strong>${numericFacts.length
@@ -4473,6 +4761,7 @@ function entryPropFromFeed(prop) {
     projection: prop.projection ?? null,
     confidence: prop.confidence ?? null,
     direction: prop.direction || "Over",
+    preferred_direction: prop.preferred_direction || "",
     allowed_directions: allowedDirections,
     platform: prop.platform || $("entry-platform").value,
     game: prop.game || "",
@@ -4636,6 +4925,7 @@ async function optimizeBoardHistory() {
 }
 
 function renderEntryProps() {
+  syncEntryPayoutTiers();
   const hasCard = state.entryProps.length >= 2;
   const reviewTab = document.querySelector('[data-entry-step="review"]');
   if (reviewTab) reviewTab.disabled = !hasCard;
@@ -4658,7 +4948,7 @@ function renderEntryProps() {
       ? `<small class="danger-text">Direction unavailable for this offer. Review before continuing.</small>` : "";
     const evidence = [
       escapeHtml(prop.platform || $("entry-platform")?.value || "Platform unavailable"),
-      prop.game ? escapeHtml(prop.game) : "Matchup unavailable",
+      prop.game ? escapeHtml(plainMatchup(prop.game, prop.sport)) : "Matchup unavailable",
       prop.game_time ? `${escapeHtml(gameStartInputValue(prop.game_time).replace("T", " "))} local start` : "Start time unavailable",
       escapeHtml(prop.line_offer_type === "standard" ? "Standard line" : `${prop.line_offer_type || "Adjusted"} line`),
       confidenceLabel(prop.confidence),
@@ -4893,7 +5183,11 @@ async function loadEntryPostedOffers() {
     $("entry-offer-status").textContent = "No matching current offer was found. Enter a custom line and review tracking after analysis.";
     return;
   }
-  $("entry-posted-offers").innerHTML = entryPostedOffers.map((offer, index) => `<option value="${index}">${escapeHtml(`${offer.game} · ${offer.stat} ${offer.line} · ${offer.direction || "Over"} · ${offer.line_offer_type || "standard"}`)}</option>`).join("");
+  $("entry-posted-offers").innerHTML = entryPostedOffers.map((offer, index) => {
+    const sides = offer.allowed_directions?.join(" / ") || offer.direction || "Over";
+    const check = offer.parlayapi_check === "matched" ? " · ParlayAPI checked" : "";
+    return `<option value="${index}">${escapeHtml(`${offer.game} · ${offer.stat} ${offer.line} · ${sides} · ${offer.line_offer_type || "standard"}${check}`)}</option>`;
+  }).join("");
   $("entry-posted-offers").hidden = false;
   $("entry-use-offer").hidden = false;
   $("entry-offer-status").textContent = `${entryPostedOffers.length} posted offer${entryPostedOffers.length === 1 ? "" : "s"} found. Analysis still must confirm tracking; check the line in ${platform}.`;
@@ -4964,13 +5258,15 @@ function entryPayload() {
   const providerBalanceText = String($("entry-provider-balance")?.value ?? "").trim();
   const sourcePlatforms = syncEntryPlatformFromProps();
   const platform = sourcePlatforms.length === 1 ? sourcePlatforms[0] : $("entry-platform").value;
+  syncEntryPayoutTiers();
   return {
     platform,
     wager: entryMode === "paper" ? 0 : Number($("entry-wager").value || 0),
     provider_available_balance: providerBalanceText === "" ? null : Number(providerBalanceText),
     multiplier: Number($("entry-multiplier").value || 1),
     payout_type: $("entry-payout-type")?.value || "standard",
-    payout_schedule: parsePayoutSchedule($("entry-payout-schedule")?.value || ""),
+    payout_schedule: readEntryPayoutSchedule(),
+    payout_promotion: $("entry-payout-promotion")?.value || "unknown",
     entry_mode: entryMode,
     tracking_override: false,
     recommended_by_app: Boolean(state.recommendationOrigin),
@@ -4989,6 +5285,8 @@ function entryAnalysisValidationMessage(payload) {
   if (props.length > maxLegs) {
     return `${payload.platform} entries support at most ${maxLegs} legs.`;
   }
+  const payoutError = entryPayoutValidationMessage();
+  if (payoutError) return payoutError;
   for (const [index, prop] of props.entries()) {
     const leg = `Leg ${index + 1}`;
     if (props.slice(0, index).some((earlier) => sameEntryMarket(earlier, prop))) {
@@ -5010,26 +5308,57 @@ function entryAnalysisValidationMessage(payload) {
   return "";
 }
 
-function parsePayoutSchedule(value) {
-  const schedule = {};
-  String(value || "").split(",").forEach((part) => {
-    const [winsText, multiplierText] = part.split(":").map((item) => item.trim());
-    const wins = Number(winsText);
-    const multiplier = Number(multiplierText);
-    if (Number.isInteger(wins) && wins >= 0 && Number.isFinite(multiplier) && multiplier >= 0) {
-      schedule[String(wins)] = multiplier;
-    }
-  });
-  return schedule;
+function clearEntryPayoutQuote() {
+  $("entry-payout-tiers")?.querySelectorAll("input").forEach((input) => { input.value = ""; });
+  if ($("entry-payout-blanks")) $("entry-payout-blanks").checked = false;
+  if ($("entry-payout-promotion")) $("entry-payout-promotion").value = "unknown";
 }
 
-function analysisBulletList(values, className = "analysis-bullet-list", limit = Infinity) {
+function syncEntryPayoutTiers() {
+  const target = $("entry-payout-tiers");
+  if (!target) return;
+  const flex = $("entry-payout-type")?.value === "flex";
+  const count = state.entryProps.length;
+  const identity = JSON.stringify([
+    $("entry-platform")?.value, flex,
+    state.entryProps.map(({sport, player, stat, line, direction}) =>
+      [sport, player, stat, Number(line), direction]),
+  ]);
+  if (target.dataset.card === identity) return;
+  clearEntryPayoutQuote();
+  target.dataset.card = identity;
+  const wins = count < 2 ? [] : flex ? Array.from({length: count + 1}, (_, i) => count - i) : [count];
+  target.innerHTML = wins.map((hits) => `<label class="field-label">${hits} correct (×)
+    <input type="number" min="0" step="any" inputmode="decimal" data-payout-wins="${hits}">
+  </label>`).join("");
+  $("entry-payout-blanks-label").hidden = !flex || !wins.length;
+}
+
+function readEntryPayoutSchedule() {
+  const zeroBlanks = $("entry-payout-blanks")?.checked && $("entry-payout-type")?.value === "flex";
+  return Object.fromEntries(Array.from($("entry-payout-tiers")?.querySelectorAll("input") || [])
+    .filter((input) => (input.value !== "" || zeroBlanks) && input.validity.valid)
+    .map((input) => [input.dataset.payoutWins, input.value === "" ? 0 : input.valueAsNumber]));
+}
+
+function entryPayoutValidationMessage() {
+  const fields = Array.from($("entry-payout-tiers")?.querySelectorAll("input") || []);
+  if (fields.some((input) => !input.validity.valid)) return "Enter valid, nonnegative payout multipliers.";
+  if (!fields.some((input) => input.value !== "")) return "";
+  if (!(fields[0].valueAsNumber > 1)) return "Enter the displayed all-correct payout multiplier above 1.";
+  if (fields.some((input) => input.value === "") && !$("entry-payout-blanks")?.checked) {
+    return "Enter the remaining payout tiers or confirm that blank tiers pay nothing.";
+  }
+  return "";
+}
+
+function analysisBulletList(values, className = "", limit = Infinity) {
   const items = (Array.isArray(values) ? values : [values])
     .flatMap((value) => String(value || "").trim().split(/(?<=[.!?])\s+(?=[A-Z0-9])/))
     .map((value) => value.trim())
     .filter(Boolean);
   if (!items.length) return "";
-  return `<ul class="${className}">${items.slice(0, limit).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
+  return `<p class="${className.replace("analysis-bullet-list", "")}">${escapeHtml(items.slice(0, limit).join(" "))}</p>`;
 }
 
 function renderAnalysis(data) {
@@ -5048,6 +5377,15 @@ function renderAnalysis(data) {
   const allHit = data.model_payout_analysis?.all_hit_probability;
   const payoutComparison = window.EdgeIQEntrySummary?.payoutComparison(data);
   const cardPayout = payoutComparison?.payout;
+  const history = data.historical_payout;
+  const historyMarkup = history ? `<div class="entry-analysis-section">
+    <h3>Historical PrizePicks payouts</h3>
+    ${history.status === "estimated"
+      ? `<p>${Object.entries(history.payouts_by_wins || {}).map(([wins, tier]) =>
+        `For ${Number(wins)} correct picks, the payout ranged from ${Number(tier.min)}× to ${Number(tier.max)}× across ${Number(tier.samples)} saved quotes.`).join(" ")}</p>`
+      : `<p>Not enough comparable quotes (${Number(history.sample_count)} found; ${Number(history.minimum_samples)} needed per payout tier).</p>`}
+    <p class="subtle">Historical, user-reported payouts only. Check the current PrizePicks payout.</p>
+  </div>` : "";
   const hitLabel = Number.isFinite(allHit) ? `${allHit.toFixed(1)}%` : "Unavailable";
   const evidenceLabel = evidence.verified_offer ? "Verified offers"
     : evidence.legs?.length ? "Review needed" : "Unavailable";
@@ -5078,7 +5416,7 @@ function renderAnalysis(data) {
           ${analysisBulletList([
             leg.message || "",
             leg.reason || "",
-            `${Number(leg.confidence || 0).toFixed(1)}% model confidence`,
+            leg.confidence == null ? "" : `The model estimates a ${Number(leg.confidence).toFixed(1)}% chance that this pick hits.`,
           ], "analysis-bullet-list compact-analysis-bullets")}
         </div>
         ${action === "flip" || action === "remove"
@@ -5091,6 +5429,10 @@ function renderAnalysis(data) {
     ${stake.message !== kelly.message ? `<p><strong>Quarter Kelly:</strong> ${kelly.stake > 0 ? money(kelly.stake) + " · " : ""}${escapeHtml(kelly.message)}</p>` : ""}
     <p class="subtle">Available ${money(kelly.available_bankroll)} · Reserved ${money(kelly.reserved_bankroll)} · Remaining open exposure allowance ${money(kelly.remaining_open_exposure)}</p>
     ${kelly.provider_available_balance != null ? `<p class="subtle">Entered sportsbook balance: ${money(kelly.provider_available_balance)}</p>` : ""}
+    ${kelly.remaining_daily_stake != null ? `<p class="subtle">Remaining daily stake allowance: ${money(kelly.remaining_daily_stake)}</p>` : ""}
+    ${kelly.daily_realized_loss != null ? `<p class="subtle">Today's net settled losses: ${money(kelly.daily_realized_loss)} · Daily loss limit: ${money(kelly.daily_loss_limit)}</p>` : ""}
+    ${kelly.remaining_player_stake != null ? `<p class="subtle">Tightest remaining player limit: ${money(kelly.remaining_player_stake)}</p>` : ""}
+    ${kelly.remaining_game_stake != null ? `<p class="subtle">Tightest remaining matchup limit: ${money(kelly.remaining_game_stake)}</p>` : ""}
   </section>` : "";
   const correctionLegs = corrections.legs || [];
   const correctionRows = correctionLegs.filter((leg) => ["flip", "remove"].includes(leg.action)).map(renderCorrection).join("");
@@ -5100,8 +5442,8 @@ function renderAnalysis(data) {
     .map((prop) => `
       <div class="suggestion compact-suggestion">
         <strong>${propPickText(prop)}</strong>
-        <p>${Number(prop.espn.hit_rate || 0).toFixed(1)}% hit · ${prop.espn.sample_size} ESPN games · Recent avg ${prop.espn.recent_average ?? "-"}</p>
-        <p class="subtle">${prop.projection_source === "espn_recent_form" ? "Projection adjusted with ESPN recent form" : "Projection reviewed against ESPN history"} · Confidence ${prop.espn.confidence_adjustment >= 0 ? "+" : ""}${Number(prop.espn.confidence_adjustment || 0).toFixed(1)}</p>
+        <p>${prop.espn.hit_rate == null ? "The hit rate is unavailable." : `This pick hit in ${Number(prop.espn.hit_rate).toFixed(1)}% of the ${Number(prop.espn.sample_size)} games ESPN recorded.`} ${prop.espn.recent_average == null ? "" : `The player recently averaged ${escapeHtml(prop.espn.recent_average)} for this stat.`}</p>
+        <p class="subtle">EdgeIQ checked the projection against ESPN history. ${Number(prop.espn.confidence_adjustment) ? `That ${prop.espn.confidence_adjustment > 0 ? "raised" : "lowered"} confidence by ${Math.abs(Number(prop.espn.confidence_adjustment)).toFixed(1)} percentage points.` : ""}</p>
         ${confidenceMovementText(prop) ? `<p class="confidence-move-note">${escapeHtml(confidenceMovementText(prop))}</p>` : ""}
       </div>
     `).join("");
@@ -5112,9 +5454,13 @@ function renderAnalysis(data) {
         <strong>${signal.source} · ${prop.player}</strong>
         <p>${signal.message}</p>
         <p class="subtle">Projection ${signal.projection_delta >= 0 ? "+" : ""}${Number(signal.projection_delta || 0).toFixed(2)} · Confidence ${signal.confidence_delta >= 0 ? "+" : ""}${Number(signal.confidence_delta || 0).toFixed(1)}</p>
-        ${Number(signal.confidence_delta || 0) ? `<p class="confidence-move-note">Why this moved: ${escapeHtml(signal.source)} changed confidence ${signal.confidence_delta > 0 ? "up" : "down"} ${Math.abs(Number(signal.confidence_delta || 0)).toFixed(1)} pts.</p>` : ""}
+        ${Number(signal.confidence_delta || 0) ? `<p class="confidence-move-note">Evidence from ${escapeHtml(signal.source)} ${signal.confidence_delta > 0 ? "raised" : "lowered"} confidence by ${Math.abs(Number(signal.confidence_delta || 0)).toFixed(1)} percentage points.</p>` : ""}
       </div>
     `).join("");
+  const matchupRows = (data.entry.props || [])
+    .filter((prop) => prop.forecast_snapshot?.features?.matchup_projection_shadow)
+    .map((prop) => researchMatchupProjection(prop.forecast_snapshot, { prop }))
+    .filter(Boolean);
   const qualityRows = (data.entry.props || []).map((prop) => `
     <div class="suggestion compact-suggestion">
       <div class="suggestion-top">
@@ -5133,7 +5479,7 @@ function renderAnalysis(data) {
       </div>
       <p>${escapeHtml(leg.direction || "Over")} · selected ${escapeHtml(platformValue.selected_platform || "-")} ${leg.selected_line ?? "-"} · value ${Number(leg.best_value || 0) >= 0 ? "+" : ""}${Number(leg.best_value || 0).toFixed(2)}</p>
       ${leg.market_consensus?.available
-        ? `<p class="subtle">Market ${Number(leg.market_consensus.market_probability || 0).toFixed(1)}% no-vig · ${Number(leg.market_consensus.book_count || 0)} exact-line books</p>`
+        ? `<p class="subtle">After removing the sportsbooks’ margin, the estimated chance is ${Number(leg.market_consensus.market_probability || 0).toFixed(1)}%. This uses the same line at ${Number(leg.market_consensus.book_count || 0)} sportsbooks.</p>`
         : `<p class="subtle">${escapeHtml(leg.market_consensus?.reason || "Exact-line market consensus unavailable.")}</p>`}
     </div>
   `).join("");
@@ -5154,7 +5500,6 @@ function renderAnalysis(data) {
       <div>
         <p class="eyebrow">EdgeIQ decision</p>
         <h2>${escapeHtml(release.verdict || rec.action || "Review")}</h2>
-        ${kellyMarkup}
         ${analysisBulletList(
           lead,
           "analysis-bullet-list entry-analysis-lead",
@@ -5166,6 +5511,7 @@ function renderAnalysis(data) {
         <span>risk level</span>
       </div>
     </div>
+    ${kellyMarkup}
     <div class="entry-analysis-metrics">
       <span><small>EdgeIQ Score</small><strong>${Number.isFinite(rec.score) ? rec.score.toFixed(0) : "Unavailable"}</strong></span>
       <span><small>Estimated chance all legs hit</small><strong>${hitLabel}</strong></span>
@@ -5181,6 +5527,10 @@ function renderAnalysis(data) {
         ${evidence.legs.map((leg) => `<p>Leg ${Number(leg.index)}: ${escapeHtml(leg.offer_freshness || "UNKNOWN")}${leg.verified_offer ? " · Verified source" : " · Confirm at sportsbook"}${leg.recommendation_verified ? " · Recommendation linked" : ""}</p>`).join("")}
         ${analysisBulletList([...(evidence.invalidations || []), ...(evidence.warnings || [])])}
       </div>
+    </details>` : ""}
+    ${data.entry.props.some(prop => prop.forecast_snapshot?.line_feedback) ? `<details class="entry-analysis-details">
+      <summary>Confidence changes from past results</summary>
+      ${confidenceMoveNotes(data.entry.props)}
     </details>` : ""}
     <details class="entry-analysis-details">
       <summary>Complete-card outlook</summary>
@@ -5198,7 +5548,14 @@ function renderAnalysis(data) {
       ${unchangedRows ? `<details class="entry-analysis-details"><summary>Legs without suggested changes</summary><div class="correction-list">${unchangedRows}</div></details>` : ""}
     </section>
     <details class="entry-analysis-details">
+      <summary><span>Matchup projections</span><small>Research only</small></summary>
+      <div class="entry-analysis-detail-body">
+        ${matchupRows.join("") || '<p class="subtle">No model matchup comparison is available for these legs.</p>'}
+      </div>
+    </details>
+    <details class="entry-analysis-details">
       <summary><span>Payout and sportsbook value</span><small>${escapeHtml(payoutComparison?.payoutLabel || "Unverified payout")}</small></summary>
+      ${historyMarkup}
       <div class="entry-analysis-detail-body">
         <div class="suggestion-top">
           <h3>Current card payout</h3>
@@ -5206,12 +5563,13 @@ function renderAnalysis(data) {
         </div>
         ${cardPayout ? "" : '<p class="subtle">Enter the exact card payout under Displayed card payout, then reanalyze to see an estimated return.</p>'}
         <div class="metric-strip">
-          <span><strong>${Number.isFinite(cardPayout?.expected_value) ? `${cardPayout.expected_value >= 0 ? "+" : ""}${pct(cardPayout.expected_value)}` : "Not verified"}</strong><small>Estimated expected value</small></span>
+          <span><strong>${Number.isFinite(cardPayout?.expected_value) ? `${cardPayout.expected_value >= 0 ? "+" : ""}${pct(cardPayout.expected_value)}` : "Not verified"}</strong><small>Estimated card EV</small></span>
           <span><strong>${Number.isFinite(cardPayout?.expected_return) ? `${cardPayout.expected_return.toFixed(2)}×` : "Unavailable"}</strong><small>Expected return</small></span>
           <span><strong>${Number.isFinite(cardPayout?.profit_probability) ? pct(cardPayout.profit_probability) : "Unavailable"}</strong><small>Chance of profit</small></span>
         </div>
         <p class="subtle">${escapeHtml(cardPayout?.message || "Confirm the final displayed payout before placing.")}</p>
-        <h3>Best sportsbook value</h3>
+        <h3>Line comparison</h3>
+        <p class="subtle">Line advantage measures the difference between thresholds, not expected profit.</p>
         <p>${escapeHtml(platformValue.recommendation || "No cross-platform value comparison was available.")}</p>
         ${platformValue.recommended_platform ? `<p class="subtle">Best match: ${escapeHtml(platformValue.recommended_platform)} · line advantage ${Number(platformValue.value_delta || 0) >= 0 ? "+" : ""}${Number(platformValue.value_delta || 0).toFixed(2)}</p>` : ""}
         ${platformEconomicsRows}
@@ -5329,7 +5687,13 @@ async function analyzeEntry() {
     return;
   }
   if (!isCurrent()) return;
+  const checks = await reviewEntryIdentity(payload.platform, payload.props, true);
+  if (!isCurrent()) return;
+  const conflictIndex = checks.findIndex(check => check.conflict);
+  entryReviewState.identityConflict = conflictIndex < 0 ? "" :
+    `${payload.props[conflictIndex].player}: ${checks[conflictIndex].message} Edit this prop and analyze again before saving.`;
   renderEntryPropsFromAnalyzed(data.entry.props, false, true);
+  recordComparison("Entry Builder", state.entryProps);
   entryReviewState.lastAnalysis = data;
   trackProductEvent("entry_analyzed", "entry", state.recommendationSnapshotId || "manual", { legs: state.entryProps.length, platform: payload.platform, mode: payload.entry_mode });
   renderAnalysis(data);
@@ -5338,12 +5702,13 @@ async function analyzeEntry() {
   $("ai-review-entry").disabled = false;
   const isPaper = payload.entry_mode === "paper";
   $("prepare-handoff").disabled = !isPaper && !data.release_verdict?.paid_allowed;
-  $("place-entry").disabled = false;
-  $("entry-status").textContent = isPaper
+  $("place-entry").disabled = Boolean(entryReviewState.identityConflict);
+  $("mobile-place-entry").disabled = $("place-entry").disabled;
+  $("entry-status").textContent = entryReviewState.identityConflict || (isPaper
     ? "Entry analyzed. Save it as a paper entry when ready."
     : data.release_verdict?.paid_allowed
       ? "Paid-entry checks passed. Review before placing."
-      : `${data.release_verdict?.verdict || "Not recommended"}: ${data.release_verdict?.reasons?.[0] || "Release checks did not pass."} You can still press Track Paid Entry after submitting in the sportsbook and reviewing the warning.`;
+      : `${data.release_verdict?.verdict || "Not recommended"}: ${data.release_verdict?.reasons?.[0] || "Release checks did not pass."} You can still press Track Paid Entry after submitting in the sportsbook and reviewing the warning.`);
   syncEntryActionLabels();
 }
 
@@ -5365,7 +5730,7 @@ async function reviewEntryWithAi() {
     <div class="analysis-card" style="margin-top:14px">
       <h3>AI Entry Review</h3>
         <p class="subtle">${data.ai_enabled ? `${escapeHtml(data.ai_provider || "AI")} assisted · ${escapeHtml(data.model)}` : `EdgeIQ Local review${data.ai_error ? ` · ${humanizeErrorText(data.ai_error)}` : ""}`}</p>
-      <p>${data.review}</p>
+      <p>${escapeHtml(explanationProse(data.review, state.entryProps[0]?.sport))}</p>
     </div>
   `;
   $("entry-status").textContent = data.ai_enabled ? `${data.ai_provider || "AI"} review complete.` : "EdgeIQ Local review complete.";
@@ -5551,6 +5916,7 @@ function renderEntryPropsFromAnalyzed(props, invalidateReview = true, preserveOf
     } : prop,
   ));
   syncEntryPlatformFromProps();
+  if (!preserveOffer) recordComparison("Draft", state.entryProps);
   renderEntryProps();
 }
 
@@ -5608,7 +5974,7 @@ function chooseEntrySaveMode(reasons, paidAllowed = true) {
 }
 
 async function placeEntry(triggerButton = $("place-entry")) {
-  if (!entryReviewState.lastEntryPayload) return false;
+  if (!entryReviewState.lastEntryPayload || entryReviewState.identityConflict) return false;
   const reviewedPayload = entryReviewState.lastEntryPayload;
   const reviewRevision = entryReviewState.analysisRequestId;
   const reviewIsCurrent = () => entryReviewState.lastEntryPayload === reviewedPayload
@@ -5624,7 +5990,13 @@ async function placeEntry(triggerButton = $("place-entry")) {
   payload.wager = payload.entry_mode === "paper" ? 0 : Number($("entry-wager").value || payload.wager || 0);
   payload.multiplier = Number($("entry-multiplier").value || payload.multiplier || 1);
   payload.payout_type = $("entry-payout-type")?.value || payload.payout_type || "standard";
-  payload.payout_schedule = parsePayoutSchedule($("entry-payout-schedule")?.value || "");
+  const payoutError = entryPayoutValidationMessage();
+  if (payoutError) {
+    $("entry-status").textContent = payoutError;
+    return false;
+  }
+  payload.payout_schedule = readEntryPayoutSchedule();
+  payload.payout_promotion = $("entry-payout-promotion")?.value || "unknown";
   payload.platform = sourcePlatforms[0] || $("entry-platform").value || payload.platform || "PrizePicks";
   payload.tracking_override = false;
   if (payload.entry_mode !== "paper" && payload.wager <= 0) {
@@ -5634,6 +6006,16 @@ async function placeEntry(triggerButton = $("place-entry")) {
     return false;
   }
   let isPaper = payload.entry_mode === "paper";
+  const checks = await reviewEntryIdentity(payload.platform, payload.props, true);
+  if (!reviewIsCurrent()) return false;
+  const conflictIndex = checks.findIndex(check => check.conflict);
+  if (conflictIndex >= 0) {
+    entryReviewState.identityConflict = `${payload.props[conflictIndex].player}: ${checks[conflictIndex].message} Edit this prop and analyze again before saving.`;
+    $("entry-status").textContent = entryReviewState.identityConflict;
+    $("place-entry").disabled = $("mobile-place-entry").disabled = true;
+    finishCircuitFeedback(triggerButton, "warning");
+    return false;
+  }
   let placementCheck = { ok: true, blocks: [], warnings: [] };
   if (!isPaper) {
     try {
@@ -5721,7 +6103,7 @@ async function placeEntry(triggerButton = $("place-entry")) {
     state.entryProps = [];
     invalidateEntryReview();
     state.recommendationOrigin = false;
-    if ($("entry-payout-schedule")) $("entry-payout-schedule").value = "";
+    clearEntryPayoutQuote();
     if ($("entry-provider-balance")) $("entry-provider-balance").value = "";
     renderEntryProps();
   }
@@ -5737,6 +6119,10 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
   const sport = $(sportId).value;
   const legCount = Number($(legsId).value || 3);
   const controlPrefix = sportId.replace(/-sport$/, "");
+  if ($(`${controlPrefix}-games`)?.dataset.matchupUnavailable) {
+    list.textContent = "The selected matchup has no matching offers for these filters. Change filters or clear the matchup.";
+    return;
+  }
   const direction = $(`${controlPrefix}-direction`)?.value || "Both";
   const lineMode = $(`${controlPrefix}-line-mode`)?.value || "standard";
   const stat = $(`${controlPrefix}-stat`)?.value || "";
@@ -5747,7 +6133,9 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
     ($(`${controlPrefix}-min-confidence`)?.value || "0") === minConfidence;
   const recentPropKeys = marketState.generatorRecentProps[historyKey] || [];
   list.innerHTML = `<div class="suggestion">Building ${escapeHtml(platform)} ${legCount}-leg entries...</div>`;
-  const avoidQuery = recentPropKeys.length ? `&avoid=${encodeURIComponent(recentPropKeys.join(","))}` : "";
+  const briefingId = state.dailyBriefing?.recommendation_snapshot_id;
+  const avoidQuery = (recentPropKeys.length ? `&avoid=${encodeURIComponent(recentPropKeys.join(","))}` : "")
+    + (briefingId ? `&briefing_id=${encodeURIComponent(briefingId)}` : "");
   let data;
   try {
     data = await api(`/api/entries/suggestions?sport=${encodeURIComponent(sport)}&platform=${encodeURIComponent(platform)}&leg_count=${legCount}&direction=${encodeURIComponent(direction)}&line_mode=${encodeURIComponent(lineMode)}&min_leg_confidence=${encodeURIComponent(minConfidence)}&stat=${encodeURIComponent(stat)}&game_key=${encodeURIComponent(gameKey)}${avoidQuery}`, { timeoutMs: 30000 });
@@ -5758,6 +6146,7 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
     return;
   }
   if (!filtersAreCurrent()) return;
+  recordComparison("Best Entries", (data.suggestions || []).flatMap(card => card.entry?.props || []));
   const generatedPropKeys = [...new Set(
     (data.suggestions || []).flatMap((suggestion) => suggestion.diversification?.prop_keys || []),
   )];
@@ -5782,13 +6171,30 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
   </div>`;
   list.innerHTML = qualifyingNote + restoredNote + qualityNote + diversityNote + (data.suggestions.map((suggestion, index) => `
     <div class="suggestion ${gradeClass(suggestion.grade)}">
-      <div class="suggestion-top">
-        <span class="pill">${escapeHtml(platform)} #${suggestion.rank} · ${suggestion.leg_count} Legs</span>
-        <strong>${suggestion.review_status === "complete" ? "Reviewed" : "Preliminary"} ${escapeHtml(suggestion.grade)} · ${escapeHtml(suggestion.action)}</strong>
-        <span class="subtle">${escapeHtml(suggestion.risk_tier || "Standard")} · ${suggestion.review_status === "complete" ? `Reviewed score ${escapeHtml(suggestion.score)} · Full-card probability ${escapeHtml(Number(suggestion.card_probability || 0).toFixed(1))}%` : `Ranking score ${escapeHtml(suggestion.score)}`}</span>
+      <div class="suggestion-top ranked-card-header">
+        <div><span class="pill">${escapeHtml(platform)} #${suggestion.rank} · ${suggestion.leg_count} Legs</span>
+          <strong>${suggestion.review_status === "complete" ? "EdgeIQ score" : "Preliminary rank score"} ${escapeHtml(suggestion.score ?? "Unavailable")}</strong>
+        </div>
+        <div class="ranked-card-verdict">
+          <strong>${suggestion.review_status === "complete" ? "Reviewed" : "Preliminary"} ${escapeHtml(suggestion.grade)} · ${escapeHtml(suggestion.action)}</strong>
+          ${suggestion.release_status?.ok !== true || suggestion.grade === "F" ? '<span class="warning">Paper only</span>' : '<span class="subtle">Paid review available</span>'}
+        </div>
+        <span class="subtle">${escapeHtml(suggestion.risk_tier || "Standard")}${suggestion.review_status === "complete" ? ` · Full-card probability ${suggestion.card_probability == null ? "Unavailable" : escapeHtml(Number(suggestion.card_probability).toFixed(1)) + "%"}` : ""}</span>
       </div>
       ${suggestionMetaRow(suggestion)}
-      <p>${propPickList(suggestion.entry.props)}</p>
+      ${platform === "PrizePicks" && suggestion.review_status === "complete" ? `
+        <div class="inline-controls" data-kelly-quote-panel data-quote-card="${index}">
+          <label>PrizePicks Power payout (×)<input type="number" min="1" step="any" inputmode="decimal" data-kelly-multiplier></label>
+          ${suggestion.kelly_scenario?.payout_input ? `<button type="button" class="secondary" data-estimate-quoted-kelly="${index}">Preview Kelly</button>` : ""}
+          <p class="subtle" data-quote-grade role="status">Grade assumes the base payout. Enter the exact payout to update it.</p>
+          <p class="subtle" data-kelly-quote-result role="status"></p>
+        </div>` : ""}
+      <p>${suggestion.entry.props.map(prop => {
+        const discounted = prop.platform === "PrizePicks" && (prop.is_discounted_line || prop.line_offer_type === "goblin");
+        return propPickText(prop) + (discounted ? "" : ` <small class="subtle">${escapeHtml(confidenceLabel(prop.confidence))}</small>`);
+      }).join(", ")}</p>
+      ${suggestion.entry.props.filter(prop => prop.preferred_direction && prop.preferred_direction !== prop.direction)
+        .map(prop => `<p class="warning">${escapeHtml(prop.player)}: requested ${escapeHtml(prop.direction)}. EdgeIQ prefers ${escapeHtml(prop.preferred_direction)}.</p>`).join("")}
       ${suggestion.entry.props.some((prop) => prop.settlement_path_supported !== undefined)
         ? `<p class="subtle">${suggestion.entry.props.filter((prop) => prop.settlement_path_supported).length}/${suggestion.leg_count} legs have a supported final-stat path. This does not confirm live offers or guarantee settlement.</p>`
         : ""}
@@ -5801,6 +6207,57 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
       </div>
     </div>
   `).join("") || `<div class="suggestion"><strong>${data.mode === "waiting_for_same_day_lines" ? "No same-day card available." : "No card cleared the safeguards."}</strong><p>${escapeHtml(data.message || `No ${platform} ${legCount}-leg card cleared the selected game and direction. Try fewer legs or another filter.`)}</p></div>`);
+  list.querySelectorAll("[data-quote-card]").forEach(panel => {
+    const card = panel.closest(".suggestion");
+    const suggestion = data.suggestions[Number(panel.dataset.quoteCard)];
+    const input = panel.querySelector("[data-kelly-multiplier]");
+    const status = panel.querySelector("[data-quote-grade]");
+    const score = card.querySelector(".ranked-card-header > div > strong");
+    const verdict = card.querySelector(".ranked-card-verdict strong");
+    const availability = verdict.nextElementSibling;
+    const original = [score.textContent, verdict.textContent, availability.textContent, card.className];
+    let timer, sequence = 0;
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      const revision = ++sequence;
+      const multiplier = input.valueAsNumber;
+      delete panel.quotedReview;
+      [score.textContent, verdict.textContent, availability.textContent, card.className] = original;
+      status.textContent = "Grade assumes the base payout. Enter the exact payout to update it.";
+      if (!Number.isFinite(multiplier) || multiplier <= 1) return;
+      score.textContent = "Updating EdgeIQ score…";
+      verdict.textContent = "Reviewing payout…";
+      availability.textContent = "Paper only";
+      card.className = "suggestion";
+      status.textContent = "Checking the entered payout…";
+      timer = setTimeout(async () => {
+        try {
+          const result = await api("/api/entries/analyze", {
+            method: "POST", timeoutMs: 30000,
+            body: JSON.stringify({platform, entry_mode: "paper", payout_type: "standard",
+              props: suggestion.entry.props, payout_schedule: {[suggestion.leg_count]: multiplier}}),
+          });
+          if (revision !== sequence || !panel.isConnected) return;
+          const payout = result.model_payout_analysis;
+          const grade = result.recommendation;
+          if (payout?.source !== "user_entered_payout" || !Number.isFinite(payout.expected_value)
+              || !Number.isFinite(grade?.score)) throw new Error("Unavailable");
+          score.textContent = `EdgeIQ score ${grade.score}`;
+          panel.quotedReview = { multiplier, grade: grade.grade, score: grade.score,
+            action: grade.model_action || grade.action };
+          verdict.textContent = `Reviewed ${grade.grade} · ${grade.model_action || grade.action}`;
+          card.className = `suggestion ${gradeClass(grade.grade)}`;
+          if (grade.grade !== "F") availability.textContent = original[2];
+          status.textContent = `Estimated EV ${payout.expected_value.toFixed(2)}% at ${multiplier}× · User-entered payout`;
+        } catch {
+          if (revision !== sequence || !panel.isConnected) return;
+          score.textContent = "EdgeIQ score unavailable";
+          verdict.textContent = "Payout review unavailable";
+          status.textContent = "Check the payout and try again.";
+        }
+      }, 350);
+    });
+  });
   list.querySelectorAll("[data-estimate-quoted-kelly]").forEach((button) => {
     const panel = button.closest("[data-kelly-quote-panel]");
     const input = panel.querySelector("[data-kelly-multiplier]");
@@ -5835,11 +6292,18 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
   });
   list.querySelectorAll("[data-load-provider-suggestion]").forEach((button) => {
     button.addEventListener("click", () => {
-      const suggestion = data.suggestions[Number(button.dataset.loadProviderSuggestion)];
+      const quote = button.closest?.(".suggestion")?.querySelector("[data-quote-card]")?.quotedReview;
+      const suggestion = {...data.suggestions[Number(button.dataset.loadProviderSuggestion)], ...quote};
       renderEntryPropsFromAnalyzed(suggestion.entry.props);
       const baseMultiplier = providerBaseMultiplier(platform, suggestion.leg_count);
       if (baseMultiplier && $("entry-multiplier")) $("entry-multiplier").value = String(baseMultiplier);
       if ($("entry-payout-type")) $("entry-payout-type").value = "standard";
+      syncEntryPayoutTiers();
+      clearEntryPayoutQuote();
+      if (quote) {
+        const field = $("entry-payout-tiers")?.querySelector(`[data-payout-wins="${suggestion.leg_count}"]`);
+        if (field) field.value = String(quote.multiplier);
+      }
       if (suggestion.grade === "F" || suggestion.release_status?.ok !== true) {
         $("entry-mode").value = "paper";
         syncEntryActionLabels();
@@ -5855,7 +6319,8 @@ async function loadProviderSuggestions(platform, sportId, legsId, listId) {
   });
   list.querySelectorAll("[data-explain-provider-suggestion]").forEach((button) => {
     button.addEventListener("click", () => {
-      const suggestion = data.suggestions[Number(button.dataset.explainProviderSuggestion)];
+      const quote = button.closest?.(".suggestion")?.querySelector("[data-quote-card]")?.quotedReview;
+      const suggestion = {...data.suggestions[Number(button.dataset.explainProviderSuggestion)], ...quote};
       openExplanationDrawer(suggestionExplanation(suggestion, `${platform} Entry #${suggestion.rank}`));
     });
   });
@@ -5891,7 +6356,7 @@ async function loadPastHitsCard() {
       renderEntryPropsFromAnalyzed(data.props);
       $("entry-mode").value = "paper";
       $("entry-payout-type").value = "standard";
-      $("entry-payout-schedule").value = "";
+      clearEntryPayoutQuote();
       $("entry-multiplier").value = String(providerBaseMultiplier(data.platform, data.props.length) || 1);
       syncEntryActionLabels();
       state.recommendationOrigin = true;
@@ -5917,12 +6382,6 @@ async function loadConfirmedEntries() {
         <span class="subtle">${suggestion.risk_tier || "Standard"} · Score ${suggestion.score}</span>
       </div>
       ${suggestionMetaRow(suggestion)}
-      ${platform === "PrizePicks" && suggestion.kelly_scenario?.payout_input ? `
-        <div class="inline-controls" data-kelly-quote-panel>
-          <label>PrizePicks Power payout (×)<input type="number" min="1" step="any" inputmode="decimal" data-kelly-multiplier></label>
-          <button type="button" class="secondary" data-estimate-quoted-kelly="${index}">Preview Kelly</button>
-          <p class="subtle" data-kelly-quote-result role="status"></p>
-        </div>` : ""}
       <p>${propPickList(suggestion.entry.props)}</p>
       ${confidenceMoveNotes(suggestion.entry.props)}
       ${releaseStatusBlock(suggestion.release_status)}
@@ -6030,7 +6489,7 @@ async function loadPending() {
     const isPaper = entry.entry_mode === "paper";
     return `
     <div class="suggestion ${highConfidenceCard(entry) ? "high-confidence-card" : ""}">
-      ${highConfidenceCard(entry) ? `<div class="high-confidence-banner">${(entry.props || []).every((prop) => Number(prop.confidence) >= 90) ? "High model confidence · every leg at least 90%" : "High EdgeIQ score · 90+"}</div>` : ""}
+      ${highConfidenceCard(entry) ? `<div class="high-confidence-banner">Reviewed score ${entryModelScore(entry).toFixed(1)} · ${pct(entry.card_probability)} estimated all-hit chance</div>` : ""}
       <div class="suggestion-top">
         <span class="pill">#${entry.id}</span>
         <strong>${entry.platform}</strong>
@@ -6040,8 +6499,8 @@ async function loadPending() {
       <div class="pending-entry-legs">${entry.props.map((prop) => `
         <div class="pending-entry-leg">${propPickText(prop)}<span class="subtle">${confidenceLabel(prop.confidence)}</span></div>
       `).join("")}</div>
-      <p class="subtle">${confidenceLabel(entry.average_confidence)} average${entryModelScore(entry) !== null ? ` · EdgeIQ score ${entryModelScore(entry).toFixed(0)}` : ""}${isPaper ? ` · Avg leg bucket ${confidenceBucketLabel(entry.average_confidence)}` : ""}${calibrationTarget(entry) ? ` · Calibration target ${escapeHtml(calibrationTarget(entry))}` : ""}</p>
-      <p>${isPaper ? "Paper calibration entry · no bankroll impact" : `${money(entry.wager)} wagered · ${Number(entry.multiplier || 1).toFixed(1)}x · ${money(entry.potential_payout)} payout`}</p>
+      <p class="subtle">${confidenceLabel(entry.average_confidence)} average${entry.score_version === "entry-analysis-100-v1" && entryModelScore(entry) !== null ? ` · EdgeIQ score ${entryModelScore(entry).toFixed(1)}` : ""}${entry.card_probability != null ? ` · All-hit chance ${pct(entry.card_probability)}` : ""}${isPaper ? ` · Avg leg bucket ${confidenceBucketLabel(entry.average_confidence)}` : ""}${calibrationTarget(entry) ? ` · Calibration target ${escapeHtml(calibrationTarget(entry))}` : ""}</p>
+      <p>${isPaper ? (entry.calibration_sample ? "Automatic calibration sample · no bankroll impact" : "Paper entry · no bankroll impact") : `${money(entry.wager)} wagered · ${Number(entry.multiplier || 1).toFixed(1)}x · ${money(entry.potential_payout)} payout`}</p>
       <div class="form-grid compact-controls">
         <input id="dnp-legs-${entry.id}" type="number" min="0" max="${maxDnp}" step="1" value="0" placeholder="DNP legs" aria-label="DNP legs for entry ${entry.id}" />
       </div>
@@ -6158,20 +6617,27 @@ async function shopLines(event) {
   return window.EdgeIQBestLines.search(event);
 }
 
-function researchMatchupProjection(forecast) {
+function researchMatchupProjection(forecast, { prop } = {}) {
   const shadow = forecast?.features?.matchup_projection_shadow;
-  if (forecast?.source !== "verified_history_distribution" || !shadow) return "";
-  const hasEstimate = shadow.adjusted_projection != null;
+  if (forecast?.source !== "verified_history_distribution" || shadow?.applied_to_projection !== false
+      || !Number.isFinite(shadow.base_projection)) return "";
+  const hasEstimate = Number.isFinite(shadow.adjusted_projection) && Boolean(shadow.opponent)
+    && Number.isInteger(shadow.games) && shadow.games > 0 && Number.isFinite(shadow.weight);
+  const delta = hasEstimate ? Number((shadow.adjusted_projection - shadow.base_projection).toFixed(2)) : null;
+  const heading = prop ? `${escapeHtml(prop.player)} · ${escapeHtml(prop.stat)}` : "Matchup projection comparison";
+  const cardProjection = Number.isFinite(prop?.projection) && prop.projection.toFixed(2) !== shadow.base_projection.toFixed(2)
+    ? ` This card uses a different projection (${prop.projection.toFixed(2)}).` : "";
   return `<section class="research-game-context">
-    <h3>Matchup projection comparison</h3>
+    <h3>${heading}</h3>
     <div class="metric-strip">
-      <span><strong>${escapeHtml(shadow.base_projection)}</strong><small>Selected projection</small></span>
-      <span><strong>${hasEstimate ? escapeHtml(shadow.adjusted_projection) : "Unavailable"}</strong><small>Matchup-adjusted estimate</small></span>
-      <span><strong>Not applied</strong><small>Research-only adjustment</small></span>
+      <span><strong>${shadow.base_projection.toFixed(2)}</strong><small>Selected model estimate</small></span>
+      <span><strong>${hasEstimate ? shadow.adjusted_projection.toFixed(2) : "Unavailable"}</strong><small>Matchup-adjusted estimate</small></span>
+      ${hasEstimate ? `<span><strong>${delta > 0 ? "+" : ""}${delta.toFixed(2)}</strong><small>Stat change</small></span>` : ""}
     </div>
     <p class="subtle">${hasEstimate
-      ? `Head-to-head history against ${escapeHtml(shadow.opponent)}: ${Number(shadow.games)} game(s), ${pct(Number(shadow.weight) * 100)} weight. This comparison does not change the entry projection or confidence.`
-      : shadow.opponent ? "No eligible prior games against this opponent." : "Opponent identity is unavailable."}</p>
+      ? `Head-to-head history against ${escapeHtml(shadow.opponent)}: ${shadow.games} verified game${shadow.games === 1 ? "" : "s"}, ${pct(shadow.weight * 100)} weight. Small samples carry less weight.`
+      : shadow.opponent ? "Not enough eligible prior games for a comparison against this opponent." : "Opponent identity is unavailable."}</p>
+    <p class="subtle">Research only. This comparison does not change the entry projection or confidence.${cardProjection}</p>
   </section>`;
 }
 
@@ -6247,6 +6713,9 @@ async function loadPlayerResearch(event) {
       </div>
       <span class="subtle">${data.nba_points_intelligence ? `${Number(data.nba_points_intelligence.season_provenance?.regular_games || 0)} verified regular-season games` : `${Number(data.history_count || 0)} historical results`} · ${data.active_props.length} active</span>
     </div>
+    <div class="button-row research-line-tests">
+      ${(data.line_tests || []).map((test, index) => test ? `<button class="secondary" type="button" data-test-line="${index}">Test this line · ${escapeHtml(test.platform)} ${escapeHtml(test.direction)} ${escapeHtml(test.standard.line)}</button>` : "").join("")}
+    </div>
     ${window.EdgeIQOpportunityScore?.render(data.edgeiq_score, escapeHtml) || `<p class="subtle">No scored provider opportunity is available for this research selection.</p>`}
     <section class="season-assessment">
       <div class="suggestion-top"><div><p class="eyebrow">Season Assessment</p><h3>${escapeHtml(assessment.headline || "Season evidence is still building")}</h3></div><span class="status-pill ${assessment.strength === "Strong" ? "status-positive" : "status-warning"}">${escapeHtml(assessment.strength || "Not ready")}</span></div>
@@ -6315,12 +6784,15 @@ async function loadPlayerResearch(event) {
     </section>
     </details>
     <details class="consumer-research-section"><summary>Matchup and Game Context</summary>
-    ${researchMatchupProjection(data.forecast)}
+    ${researchMatchupProjection(data.forecast) || `<p class="subtle">${!data.history_count
+      ? "No verified game history for this player and stat. Check the sport and stat or sync season data."
+      : selectedLine == null ? "Select an exact line to compare projections."
+      : "No verified head-to-head comparison for this player, stat and opponent."}</p>`}
     ${window.EdgeIQGames?.propContextMarkup(
       gameContext,
       data.forecast?.projection,
       data.forecast?.features?.game_aware_shadow_projection,
-    ) || `<p class="subtle">Verified game context is not available yet.</p>`}
+    ) || `<p class="subtle">No matching game prediction is linked to this offer. Check Games for the matchup and start time.</p>`}
     </details>
     <details class="consumer-research-section"><summary>Game Logs</summary>
     <p class="subtle">${selectedLine == null ? "Add an exact line to compare these final results." : `Selected line: ${selectedLine}. The vertical marker shows that line; bars show recorded finals.`}</p>
@@ -6335,13 +6807,14 @@ async function loadPlayerResearch(event) {
       `).join("") || `<p class="subtle">No final-stat chart data yet.</p>`}
     </div>
     </details>
-    <details class="consumer-research-section"><summary>Market and Recorded Lines</summary>
+    <details class="consumer-research-section" ${data.line_tests?.some(Boolean) ? "open" : ""}><summary>Market and Recorded Lines</summary>
     <div class="research-market-lines">
-      ${(data.market_lines || []).map((row) => `
+      ${(data.market_lines || []).map((row, index) => `
         <span>
           <strong>${escapeHtml(row.platform)}</strong>
           ${escapeHtml(row.direction || "Over")} ${row.line}
           <small>${escapeHtml(humanizeCopilotText(row.offer_type || "standard"))} · ${row.confidence == null ? "Probability unavailable" : pct(row.confidence)}</small>
+          ${data.line_tests?.[index] ? `<button class="secondary" type="button" data-test-line="${index}">Test this line</button>` : ""}
         </span>
       `).join("") || `<p class="subtle">No active market lines found.</p>`}
     </div>
@@ -6357,6 +6830,16 @@ async function loadPlayerResearch(event) {
   const historyLabel = data.nba_points_intelligence
     ? `${Number(data.nba_points_intelligence.season_provenance?.regular_games || 0)} verified NBA regular-season games`
     : `${Number(data.history_count || 0)} historical results`;
+  $("player-research-result").querySelectorAll("[data-test-line]").forEach(button => {
+    button.addEventListener("click", () => {
+      try {
+        sessionStorage.setItem("edgeiq.simlab.line", JSON.stringify(data.line_tests[Number(button.dataset.testLine)]));
+        location.assign("/static/simlab.html?line=research");
+      } catch {
+        $("research-context-status").textContent = "Could not open the comparison. Allow session storage and retry.";
+      }
+    });
+  });
   $("research-context-status").textContent = `Research ready in ${((performance.now() - started) / 1000).toFixed(1)}s · ${historyLabel} · ${Number(data.active_props?.length || 0)} current standard offer${Number(data.active_props?.length || 0) === 1 ? "" : "s"}.`;
   window.EdgeIQPlayerWorkspace?.mount($("player-research-result"), data, { escapeHtml, pct, formatDateTime, api });
   $("player-research-result").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -6462,30 +6945,47 @@ async function runEvScanner(event) {
   const params = new URLSearchParams({
     platform: $("scan-platform").value,
     sport: $("scan-sport").value,
-    min_ev: $("scan-min-ev").value || "0",
-    odds: $("scan-odds").value || "-110",
+    line_only: "true",
     limit: "25",
   });
   const data = await api(`/api/market/ev-scanner?${params.toString()}`);
   $("ev-scanner-result").classList.remove("muted-card");
-  $("ev-scanner-result").innerHTML = `<p class="subtle">Scenario only: calculated at assumed ${escapeHtml(String(data.odds))} American odds. PrizePicks and Underdog card payouts are not verified by this scan.</p>` + data.props.map((prop, index) => `
+  const props = data.props.filter(p => $("scan-min-ev").value !== "1" || p.line_advantage > 0);
+  $("ev-scanner-result").innerHTML = `<p class="subtle">Line advantage compares the same pick across providers. It is not a payout estimate. For PrizePicks or Underdog, enter the exact card payout in Entry Builder to see estimated card EV.</p>` + props.map((prop, index) => `
     <div class="suggestion compact-suggestion">
       <div class="suggestion-top">
-        <span class="pill">#${index + 1} · ${prop.expected_value > 0 ? "+" : ""}${pct(prop.expected_value)} scenario EV</span>
+        <span class="pill">${prop.line_advantage == null ? "No comparable line" : `Line advantage: ${prop.line_advantage > 0 ? "+" : ""}${prop.line_advantage}`}</span>
         <strong>${escapeHtml(prop.player)}</strong>
         <span class="subtle">${escapeHtml(prop.platform)}</span>
       </div>
       <p>${escapeHtml(prop.sport)} · ${directionBadge(prop.direction || "Over")} ${escapeHtml(prop.stat)} ${escapeHtml(String(prop.line))} · Projection ${escapeHtml(String(prop.projection))} · Adjusted hit ${pct(prop.estimated_probability)}</p>
       ${prop.probability_adjustment ? `<p class="subtle">${escapeHtml(prop.probability_adjustment)}</p>` : ""}
       ${dataStrengthBadges([prop])}
-      <p class="subtle">Best over ${escapeHtml(prop.best_over?.platform || "-")} ${escapeHtml(String(prop.best_over?.line ?? "-"))} · Consensus ${escapeHtml(String(prop.consensus_line ?? "-"))}</p>
+      ${prop.comparison_platform ? `<p class="subtle">Compared with ${escapeHtml(prop.comparison_platform)} at ${escapeHtml(String(prop.comparison_line))}.</p>` : ""}
+      <details><summary>Standalone sportsbook bet only</summary>
+        <label>Posted American odds <input type="number" step="1" data-standalone-odds="${index}" placeholder="Example: -110"></label>
+        <p class="subtle" role="status">Enter the odds for this exact pick, not a pick’em payout.</p>
+      </details>
       <button class="secondary" data-load-scan-prop="${index}">Add Prop</button>
     </div>
-  `).join("") + (data.props.length ? "" : `<div class="suggestion">No props met this scenario EV filter. Try another sport or assumed price.</div>`);
+  `).join("") + (props.length ? "" : `<div class="suggestion">No matching lines. Try another sport or show all lines.</div>`);
+  $("ev-scanner-result").querySelectorAll("[data-standalone-odds]").forEach(input => {
+    input.addEventListener("input", () => {
+      const odds = input.valueAsNumber;
+      const output = input.closest("details").querySelector("[role=status]");
+      if (!Number.isInteger(odds) || Math.abs(odds) < 100) {
+        output.textContent = "Enter American odds of −100 or lower, or +100 or higher.";
+        return;
+      }
+      const payout = 1 + (odds > 0 ? odds / 100 : 100 / -odds);
+      const ev = props[Number(input.dataset.standaloneOdds)].estimated_probability * payout - 100;
+      output.textContent = `Estimated standalone EV: ${ev > 0 ? "+" : ""}${ev.toFixed(2)}%. Break-even hit rate: ${(100 / payout).toFixed(1)}%. Based on your entered odds.`;
+    });
+  });
   document.querySelectorAll("[data-load-scan-prop]").forEach((button) => {
     button.addEventListener("click", () => addFeedProp({
-      ...data.props[Number(button.dataset.loadScanProp)],
-      league: data.props[Number(button.dataset.loadScanProp)].sport,
+      ...props[Number(button.dataset.loadScanProp)],
+      league: props[Number(button.dataset.loadScanProp)].sport,
     }));
   });
 }
@@ -6598,7 +7098,9 @@ async function loadSettlementAudit() {
         </div>
         ${item.scope === "historical" ? `<p class="subtle">Historical record · entry ${escapeHtml(item.entry_status || "archived")}</p>` : ""}
         <p>${escapeHtml(item.details?.stat || "Stat")} ${item.details?.line ?? ""} · ${escapeHtml(item.result || "Pending")} ${item.actual == null ? "" : `· Final ${item.actual}`}</p>
-        <p class="subtle">${escapeHtml(item.message || "Waiting for provider result.")} · ${escapeHtml(item.provider || "Provider pending")} · checked ${item.attempt_count || 1} time${Number(item.attempt_count || 1) === 1 ? "" : "s"}</p>
+        ${item.status !== "verified" ? `<p class="human-error"><strong>Blocking reason:</strong> ${escapeHtml(item.blocking_reason || item.message || "Waiting for verified final data.")}</p>
+        <p class="subtle"><strong>Retry:</strong> ${item.retry_state?.active && item.retry_state?.due ? "Due now" : item.retry_state?.active && item.next_retry_at ? escapeHtml(formatDateTime(item.next_retry_at)) : escapeHtml(item.retry_state?.label || "No automatic retry scheduled")}</p>` : ""}
+        <p class="subtle">${escapeHtml(item.provider || "Provider pending")} · checked ${Number(item.attempt_count || 0)} times · Match confidence ${Number(item.match_confidence || 0)}%</p>
         <div class="settlement-checks">
           ${Object.values(item.match_checks || {}).map((check) => `<span class="check-${escapeHtml(check.status || "missing")}">${escapeHtml(check.label || "Evidence pending")}</span>`).join("")}
         </div>
@@ -6607,8 +7109,6 @@ async function loadSettlementAudit() {
             <span><strong>${escapeHtml(attempt.provider || "Provider")}</strong><small>${Number(attempt.attempts || 0)} attempt${Number(attempt.attempts || 0) === 1 ? "" : "s"} · ${escapeHtml(String(attempt.last_status || "not tried").replaceAll("_", " "))}</small></span>
           `).join("") || `<span><strong>Provider pending</strong><small>No attempt recorded</small></span>`}
         </div>
-        <p class="subtle">Match confidence ${Number(item.match_confidence || 0)}% · ${item.retry_state?.due ? "Retry due now" : item.retry_state?.active && item.next_retry_at ? `Next retry ${formatDateTime(item.next_retry_at)}` : escapeHtml(item.retry_state?.label || "No retry scheduled")}</p>
-        ${item.status !== "verified" ? `<p class="human-error">${escapeHtml(item.blocking_reason || "Waiting for verified final data.")}</p>` : ""}
         ${item.matched_player ? `<p class="subtle">Matched ${escapeHtml(item.matched_player)} · ${escapeHtml(item.matched_game || "game unavailable")}</p>` : ""}
         <div class="settlement-resolution">
           <div><strong>${escapeHtml(item.resolution_action?.label || "Review leg")}</strong><small>${escapeHtml(item.resolution_action?.description || "Confirm the saved player, game, and stat.")}</small></div>
@@ -6995,7 +7495,41 @@ async function saveBet(event) {
   await loadDashboard();
 }
 
+const ledgerPageSize = 20;
+let ledgerOffset = 0;
+let ledgerFilters = new URLSearchParams();
+let ledgerRequest = 0;
+
+function renderLedgerPage(entries, total) {
+  renderCompletedEntryHistory(entries);
+  $("ledger-prev").disabled = ledgerOffset === 0;
+  $("ledger-next").disabled = ledgerOffset + entries.length >= total || !entries.length;
+  $("ledger-page").textContent = total && entries.length
+    ? `${ledgerOffset + 1}–${ledgerOffset + entries.length} of ${total}`
+    : "No matching settled entries";
+}
+
+async function loadLedgerPage(offset = 0) {
+  const request = ++ledgerRequest;
+  const params = new URLSearchParams(ledgerFilters);
+  params.set("limit", ledgerPageSize);
+  params.set("offset", offset);
+  $("ledger-prev").disabled = $("ledger-next").disabled = true;
+  $("ledger-page").textContent = "Loading entries...";
+  try {
+    const data = await api(`/api/ledger/settled?${params}`);
+    if (request !== ledgerRequest) return;
+    ledgerOffset = offset;
+    renderLedgerPage(data.entries || [], data.summary.completed_entries);
+  } catch (error) {
+    if (request !== ledgerRequest) return;
+    $("entry-history-list").replaceChildren();
+    $("ledger-page").textContent = error.message || "Could not load settled entries.";
+  }
+}
+
 async function loadBets() {
+  const request = ledgerRequest;
   const data = await api("/api/bets?limit=100&entry_limit=20");
   const entries = data.entries || [];
   const summary = data.summary || {};
@@ -7015,7 +7549,9 @@ async function loadBets() {
       <td class="${bet.profit < 0 ? "danger-text" : ""}">${money(bet.profit)}</td>
     </tr>
   `).join("");
-  renderCompletedEntryHistory(entries);
+  if (request !== ledgerRequest) return;
+  if (ledgerOffset || ledgerFilters.size) await loadLedgerPage(ledgerOffset);
+  else renderLedgerPage(entries, completedCount);
 }
 
 function completedEntryNeedsReview(entry) {
@@ -7026,6 +7562,29 @@ function completedEntryNeedsReview(entry) {
   if (props.some((prop) => !resolved(prop) || !["Win", "Loss", "Push", "DNP"].includes(prop.result))) return true;
   if (entry.result === "Loss" && props.every((prop) => prop.result === "Win")) return true;
   return entry.result === "Win" && entry.payout_type !== "flex" && props.some((prop) => prop.result === "Loss");
+}
+
+function renderLegacyPowerQuote(entry) {
+  if (entry.platform !== "PrizePicks" || entry.entry_mode !== "real" || entry.payout_type !== "standard"
+      || !entry.placed_at || Number(entry.wager) <= 0 || Number(entry.multiplier) <= 1
+      || ![2, 3, 4, 5, 6].includes(entry.props?.length)) return "";
+  if (entry.payout_quote_recorded) return '<p class="subtle">User-reported payout quote saved.</p>';
+  const multiplier = Number(entry.multiplier);
+  return `<details class="ledger-entry-details">
+    <summary>Confirm displayed payout</summary>
+    <form data-confirm-power-quote="${Number(entry.id)}" data-multiplier="${multiplier}">
+      <label><input type="checkbox" name="receipt" required> My PrizePicks receipt shows ${multiplier}× for this exact card.</label>
+      <label class="field-label">Promotion
+        <select name="promotion">
+          <option value="unknown">Not recorded</option>
+          <option value="none">No promotion</option>
+          <option value="applied">Promotion applied</option>
+        </select>
+      </label>
+      <button class="secondary" type="submit">Save quote</button>
+      <p class="subtle" role="status"></p>
+    </form>
+  </details>`;
 }
 
 function renderCompletedEntryHistory(entries) {
@@ -7051,6 +7610,7 @@ function renderCompletedEntryHistory(entries) {
         <span><strong class="${entry.profit < 0 ? "danger-text" : ""}">${money(entry.profit)}</strong><small>Profit</small></span>
         <span><strong>${Number(entry.calibration_legs || 0)}</strong><small>Calibration Legs</small></span>
       </div>
+      ${renderLegacyPowerQuote(entry)}
       <details class="ledger-entry-details">
         <summary>Forecast &amp; results · ${(entry.props || []).length} legs</summary>
         <p class="subtle">Saved all-legs hit estimate: <strong>${entry.saved_forecast?.all_hit_probability == null ? "Unavailable" : pct(entry.saved_forecast.all_hit_probability)}</strong>${entry.saved_forecast?.model_version ? ` · Model ${escapeHtml(entry.saved_forecast.model_version)}` : ""}</p>
@@ -7060,6 +7620,31 @@ function renderCompletedEntryHistory(entries) {
       </details>
     </div>
   `).join("") || `<div class="suggestion">No completed entries yet. Settled entries will appear here with final stat details.</div>`;
+  target.querySelectorAll("form[data-confirm-power-quote]").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = form.querySelector("button");
+      const status = form.querySelector('[role="status"]');
+      if (button.disabled || !form.elements.receipt.checked) return;
+      button.disabled = true;
+      try {
+        await api(`/api/entries/${Number(form.dataset.confirmPowerQuote)}/confirm-prizepicks-quote`, {
+          method: "POST",
+          body: JSON.stringify({
+            multiplier: form.dataset.multiplier,
+            promotion: form.elements.promotion.value,
+            receipt_confirmed: true,
+          }),
+        });
+        status.textContent = "User-reported payout quote saved.";
+        form.elements.receipt.disabled = true;
+        form.elements.promotion.disabled = true;
+      } catch (error) {
+        status.textContent = error.message || "Could not save the payout quote. Try again.";
+        button.disabled = false;
+      }
+    });
+  });
 }
 
 function renderCompletedEntryLeg(prop) {
@@ -7318,7 +7903,27 @@ async function mobilePlaceEntry() {
 }
 
 async function loadPerformance(options = {}) {
-  const data = await api(options.refresh ? "/api/performance?refresh=true" : "/api/performance");
+  const status = $("performance-load-status");
+  const retry = $("retry-performance");
+  if (status) status.textContent = "Loading performance results...";
+  if (retry) retry.hidden = true;
+  try {
+    const data = await api(options.refresh ? "/api/performance?refresh=true" : "/api/performance");
+    renderPerformance(data);
+    if (status) status.textContent = "";
+  } catch (error) {
+    const summary = $("performance-summary");
+    const hasResults = Boolean(summary?.querySelector(".stat-value"));
+    if (!hasResults && summary) summary.replaceChildren();
+    if (status) status.textContent = hasResults
+      ? "Could not update performance. Showing the previous results."
+      : "Performance results could not load.";
+    if (retry) retry.hidden = false;
+    throw error;
+  }
+}
+
+function renderPerformance(data) {
   const monthly = data.monthly_profit || data.summary.monthly_profit || {};
   const currentMonth = monthly.current_month || {};
   const hasCurrentMonth = Boolean(monthly.current_month);
@@ -7467,7 +8072,24 @@ function renderEntryPerformance(entries) {
 }
 
 async function loadBacktest() {
-  const data = await api("/api/analytics/backtest");
+  const status = $("backtest-load-status");
+  if (status) status.textContent = "Loading the model scorecard. This can take a moment.";
+  try {
+    const data = await api("/api/analytics/backtest", { timeoutMs: 60000 });
+    renderBacktest(data);
+    if (status) status.textContent = "";
+  } catch (error) {
+    const summary = $("backtest-summary");
+    const hasReport = Boolean(summary?.querySelector(".suggestion"));
+    if (!hasReport) summary?.replaceChildren();
+    if (status) status.textContent = hasReport
+      ? "Could not update the scorecard. Showing the previous report."
+      : "The scorecard could not load. Select Refresh Scorecard to try again.";
+    throw error;
+  }
+}
+
+function renderBacktest(data) {
   state.modelVersionEvaluation = data.model_version_evaluation || data.prediction_ledger?.model_version_evaluation || {};
   const scorecard = data.scorecard || {};
   const sources = data.calibration_sources || {};
@@ -7811,11 +8433,14 @@ async function createAutoPaperCalibrationEntries() {
       max_entries: 5,
       standard_batch: true,
       prefer_confirmed: true,
+      pregame_only: $("auto-paper-pregame-only")?.checked === true,
       dry_run: false,
     }),
   });
   const job = await waitForBackgroundJob(started, (current) => {
-    $("auto-paper-calibration-status").textContent = `${current.phase || "Building calibration cards..."} ${Number(current.progress || 0)}%`;
+    const phase = current.phase || "Building calibration cards...";
+    const waiting = current.status === "queued" || phase.startsWith("Waiting for ");
+    $("auto-paper-calibration-status").textContent = waiting ? phase : `${phase} ${Number(current.progress || 0)}%`;
   });
   const data = job.result || {};
   const skippedText = (data.skipped || []).slice(0, 2).map((row) => escapeHtml(row.reason || "")).filter(Boolean).join(" ");
@@ -7826,6 +8451,7 @@ async function createAutoPaperCalibrationEntries() {
   `).join("");
   $("auto-paper-calibration-status").innerHTML = `
     <strong>Created ${data.created_count} of ${data.requested_count || 5} $0-risk paper entries.</strong>${plan ? ` ${escapeHtml(plan)}.` : ""}
+    <span class="subtle">Kelly shadow forecasts saved: ${Number(data.shadow_forecasts_saved || 0)}.</span>
     ${sportResults}
     ${(data.created || []).map((row) => `
       <span class="status-pill status-paper">${escapeHtml(row.target?.name || row.target?.type || "Target")}</span>
@@ -7862,6 +8488,7 @@ async function loadPaperCalibrationStatus() {
       <div class="calibration-sport-copy">
         <div class="suggestion-top"><strong>${escapeHtml(row.sport)}</strong><span class="status-pill ${Number(row.shortfall || 0) ? "status-warning" : "status-connected"}">${Number(row.shortfall || 0) ? `${Number(row.shortfall)} open` : "Complete"}</span></div>
         <p>${Number(row.waiting || 0)} waiting · ${Number(row.settled || 0)} settled · ${Number(row.blocked || 0)} blocked</p>
+        ${Object.entries(row.line_coverage || {}).map(([kind, slot]) => `<p class="subtle"><strong>${escapeHtml(({standard:"Standard", goblin:"All Goblin", demon:"All Demon"})[kind])}</strong> · ${Number(slot.created)} recorded${slot.reason ? ` · ${escapeHtml(slot.reason)}` : ""}</p>`).join("")}
         <p class="subtle">60%+ model-rated card: ${Number(row.high_probability?.created || 0)
           ? `${Number(row.high_probability.best_card_probability || 0).toFixed(1)}% recorded`
           : "Not available today"}</p>
@@ -7981,6 +8608,14 @@ function bindEvents() {
   setupDisplayModes();
   setupWorkspaces();
   setupEntryModes();
+  window.EdgeIQStreaks?.setup({
+    api, escapeHtml,
+    draft: () => state.entryProps.map((prop) => ({
+      player: prop.player, sport: prop.sport, stat: prop.stat, line: prop.line,
+      direction: prop.direction, game: prop.game || "", game_time: prop.game_time || "",
+      platform: prop.platform || $("entry-platform").value,
+    })),
+  });
   setupProviderGeneratorTabs();
   setupProviderGeneratorFilters();
   setupEntryOptions();
@@ -8004,6 +8639,9 @@ function bindEvents() {
       const target = $(systemButton.dataset.moreTarget);
       if (target) {
         setView(target.closest(".view").id);
+        if (target.id === "data-health-list") loadDataHealth().catch(() => {
+          target.textContent = "Provider health could not load. Try Refresh.";
+        });
         for (let parent = target.parentElement; parent; parent = parent.parentElement) {
           if (parent.tagName === "DETAILS") parent.open = true;
         }
@@ -8097,6 +8735,14 @@ function bindEvents() {
     $("ai-parlay-game-filter").hidden = true;
   };
   $("ai-parlay-platform").addEventListener("change", resetAskGames);
+  $("ai-parlay-ev").addEventListener("change", () => {
+    if (!$("ai-parlay-ev").checked) return;
+    $("ai-parlay-standard").checked = true;
+    if ($("ai-parlay-platform").value !== "PrizePicks") {
+      $("ai-parlay-platform").value = "PrizePicks";
+      resetAskGames();
+    }
+  });
   $("props-platform").addEventListener("change", () => {
     if (!$("ai-parlay-platform").value) resetAskGames();
   });
@@ -8221,7 +8867,7 @@ function bindEvents() {
       ? "Paper mode selected. Analyze, then save a zero-wager calibration entry."
       : "Paid mode selected. Analyze again to run provider EV and release checks.";
   });
-  ["entry-wager", "entry-multiplier", "entry-payout-schedule"].forEach((id) => {
+  ["entry-wager", "entry-multiplier", "entry-payout-tiers", "entry-payout-blanks", "entry-payout-promotion"].forEach((id) => {
     $(id)?.addEventListener("input", () => {
       invalidateEntryReview();
       renderEntryReviewOverview();
@@ -8233,6 +8879,7 @@ function bindEvents() {
     $("entry-status").textContent = "PrizePicks balance changed. Prepare the handoff again.";
   });
   $("entry-payout-type")?.addEventListener("change", () => {
+    syncEntryPayoutTiers();
     invalidateEntryReview();
     renderEntryReviewOverview();
     $("entry-status").textContent = "Payout type changed. Analyze again before saving.";
@@ -8313,7 +8960,7 @@ function bindEvents() {
   });
   $("clear-research-matchup")?.addEventListener("click", clearResearchMatchup);
   $("retry-research-matchup")?.addEventListener("click", () => {
-    if (researchMatchup) loadResearchMatchup(researchMatchup.sport, researchMatchup.game);
+    if (researchMatchup) loadResearchMatchup(researchMatchup.sport, researchMatchup.game, researchMatchup.start);
   });
   $("research-matchup-player")?.addEventListener("change", (event) => {
     $("research-context-player").value = event.target.value;
@@ -8350,11 +8997,27 @@ function bindEvents() {
   $("bet-form").addEventListener("submit", saveBet);
   $("bankroll-transaction-form").addEventListener("submit", saveBankrollTransaction);
   $("refresh-bets").addEventListener("click", () => withButtonBusy("refresh-bets", "Checking...", loadBets));
+  $("ledger-filters")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    ledgerFilters = new URLSearchParams([...new FormData(event.currentTarget)].filter(([, value]) => value));
+    loadLedgerPage();
+  });
+  $("ledger-filters")?.addEventListener("reset", () => {
+    ledgerFilters = new URLSearchParams();
+    loadLedgerPage();
+  });
+  $("ledger-prev")?.addEventListener("click", () => loadLedgerPage(Math.max(0, ledgerOffset - ledgerPageSize)));
+  $("ledger-next")?.addEventListener("click", () => loadLedgerPage(ledgerOffset + ledgerPageSize));
   document.querySelectorAll(".recheck-final-stats").forEach((button) => {
     button.addEventListener("click", () => withButtonBusy(button, "Checking...", recheckFinalStats));
   });
-  $("refresh-backtest").addEventListener("click", () => withButtonBusy("refresh-backtest", "Refreshing...", loadBacktest));
+  $("refresh-backtest").addEventListener("click", () => {
+    void withButtonBusy("refresh-backtest", "Refreshing...", loadBacktest).catch(() => {});
+  });
   $("refresh-performance").addEventListener("click", () => withButtonBusy("refresh-performance", "Refreshing...", () => loadPerformance({ refresh: true })));
+  $("retry-performance")?.addEventListener("click", () => {
+    void loadPerformance().catch(() => {});
+  });
   $("refresh-yesterday-hits")?.addEventListener("click", () => withButtonBusy("refresh-yesterday-hits", "Refreshing...", loadYesterdayHits));
   $("load-board-evidence").addEventListener("click", () => withButtonBusy("load-board-evidence", "Loading...", loadCompleteBoardEvidence));
   $("refresh-calibration-data").addEventListener("click", () => withButtonBusy("refresh-calibration-data", "Refreshing...", refreshCalibrationData));

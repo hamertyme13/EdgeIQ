@@ -1,5 +1,19 @@
 from models.stat_type import StatType
-from utils.stat_normalization import canonical_stat_label, stat_type_from_text
+from utils.market_validation import is_supported_full_game_stat
+from utils.stat_normalization import canonical_stat_label, requested_stat_labels, stat_type_from_text
+
+
+def test_combined_provider_markets_preserve_all_components():
+    for alias, expected in {
+        "Pass+Rush Yds": "Pass + Rush Yards",
+        "Rush+Rec Yds": "Rush + Rec Yards",
+        "Blks+Stls": "Steals + Blocks",
+        "Tackles+Ast": "Tackles",
+    }.items():
+        assert canonical_stat_label(alias) == expected
+        assert requested_stat_labels(alias) == [expected]
+    assert not is_supported_full_game_stat("Pass+Rush+Rec TDs")
+    assert requested_stat_labels("Pass+Rush+Rec TDs") == ["Pass + Rush + Rec TDs"]
 
 
 def test_nfl_provider_abbreviations_map_to_canonical_markets() -> None:

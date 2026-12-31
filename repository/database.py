@@ -99,5 +99,6 @@ def _create_database_schema():
     from repository.models.settings_model import SettingsModel
     from repository.models.settlement_audit_model import SettlementAuditModel
     from repository.models.shadow_prediction_model import ShadowPredictionModel
+    from repository.models.streak_model import StreakModel
 
     Base.metadata.create_all(bind=engine)

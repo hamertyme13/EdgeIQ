@@ -1,4 +1,4 @@
-const CACHE_NAME = "edgeiq-shell-20261223-lockdown-kelly";
+const CACHE_NAME = "edgeiq-shell-20261228-card-review";
 const SHELL_ASSETS = [
   "/",
   "/static/index.html",
@@ -15,6 +15,7 @@ const SHELL_ASSETS = [
   "/static/js/best-lines.js",
   "/static/js/player-workspace.js",
   "/static/js/entry-summary.js",
+  "/static/js/streaks.js",
   "/static/js/model-track-record.js",
   "/static/js/evidence-lab.js",
   "/static/js/source-health.js",

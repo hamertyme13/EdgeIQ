@@ -82,8 +82,8 @@ def prop_context_payload(payload: GamePropContextPayload) -> dict:
     return prop_opportunity_context(payload.sport, payload.stat, payload.team, payload.game_prediction, expected_minutes=payload.expected_minutes, expected_opportunities=payload.expected_opportunities)
 
 
-def evaluation_payload(model_version: str = "") -> dict:
-    all_rows = GamePredictionRepository.latest(limit=5000)
+def evaluation_payload(model_version: str = "", *, sport: str = "") -> dict:
+    all_rows = GamePredictionRepository.latest(sport=sport, limit=5000) if sport else GamePredictionRepository.latest(limit=5000)
     candidate_version = model_version or GAME_CONTEXT_CHALLENGER_VERSION
     evidence = promotion_evidence(all_rows, candidate_version)
     metrics = evidence["metrics"]

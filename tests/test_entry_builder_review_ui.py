@@ -21,6 +21,31 @@ def test_entry_builder_has_three_gated_steps_and_one_primary_review_action() -> 
     assert html.index('aria-label="Entry props"') < html.index('id="entry-props-next"')
 
 
+def test_pre_save_identity_check() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required")
+    script = r'''
+const assert = require('node:assert/strict');
+const source = require('fs').readFileSync('web/static/app.js', 'utf8');
+const formatDateTime = String;
+eval(source.slice(source.indexOf('function checkLegIdentity('), source.indexOf('let identityReview =')) + `
+const offer = {player:"Nikola Jokić", sport:"NBA", team:"DEN", game:"PHX @ DEN",
+  game_time:"2026-12-29T01:00:00Z", player_id:"42", provider_event_id:"100"};
+const leg = {...offer, player:"Nikola Jokic", game:"DEN vs PHO", provider_player_id:"42"};
+assert.ok(checkLegIdentity(leg,[offer]).matched);
+for (const change of [{team:"BOS"}, {game:"BOS @ DEN"}, {provider_player_id:"43"},
+  {provider_event_id:"101"}, {game_time:"2026-12-30T01:00:00Z"}]) {
+  assert.ok(checkLegIdentity({...leg,...change},[offer]).conflict);
+}
+for (const result of [checkLegIdentity(leg,[]),checkLegIdentity({...leg,game:""},[offer])]) {
+  assert.ok(!result.conflict && !result.matched);
+}
+`);
+'''
+    subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
 def test_review_step_switches_primary_action_only_after_current_analysis() -> None:
     node = shutil.which("node")
     if not node:
@@ -72,6 +97,8 @@ const $ = id => { if (!fields.has(id)) fields.set(id, {value: "old"}); return fi
 const entryPropFromFeed = prop => prop;
 const providerMaximumLegs = () => 6;
 const providerBaseMultiplier = () => 25;
+let quotesCleared = 0;
+const clearEntryPayoutQuote = () => { quotesCleared++; };
 const syncEntryActionLabels = () => {};
 const setView = () => {};
 const renderEntryPropsFromAnalyzed = props => { state.entryProps = props; };
@@ -90,7 +117,7 @@ eval(source.slice(source.indexOf("function sendSelectedTrendingProps("), source.
   sendSelectedTrendingProps(true);
   assert.deepEqual(state.entryProps, selected);
   assert.equal($("entry-mode").value, "paper");
-  assert.equal($("entry-payout-schedule").value, "");
+  assert.equal(quotesCleared, 1);
 `);
 '''
     subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True)

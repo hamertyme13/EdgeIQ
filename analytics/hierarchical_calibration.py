@@ -4,6 +4,29 @@ from analytics.prediction_evidence import deduplicate_outcomes
 from utils.stat_normalization import stat_key
 
 
+def prepare_calibration(rows: list[dict]) -> dict:
+    unique = deduplicate_outcomes([
+        row for row in rows
+        if not row.get("legacy_quarantined")
+        and row.get("result") in {"Win", "Loss"}
+        and str(row.get("outcome_source") or "").strip().lower()
+        not in {"", "unknown", "unmatched", "projection_estimate", "integrity_quarantine"}
+    ])
+    index = {}
+    for row in unique:
+        key = (str(row.get("sport") or "").strip().lower(), stat_key(row.get("stat")),
+               str(row.get("platform") or "").strip().lower(), str(row.get("direction") or "").strip().lower(),
+               str(row.get("projection_source") or "").strip().lower())
+        for length in (1, 2, 3, 4, 5):
+            group = index.setdefault(("prefix", *key[:length]), [0, 0])
+            group[0] += 1
+            group[1] += int(row["result"] == "Win")
+        group = index.setdefault(("direction", key[0], key[1], key[3]), [0, 0])
+        group[0] += 1
+        group[1] += int(row["result"] == "Win")
+    return index
+
+
 def calibrate_probability(
     raw_probability: float,
     *,
@@ -13,9 +36,10 @@ def calibrate_probability(
     direction: str,
     projection_source: str,
     rows: list[dict],
+    index: dict | None = None,
 ) -> dict:
     raw = max(0.02, min(0.98, float(raw_probability)))
-    unique_rows = deduplicate_outcomes([
+    unique_rows = [] if index is not None else deduplicate_outcomes([
         row for row in rows
         if not row.get("legacy_quarantined")
         and row.get("result") in {"Win", "Loss"}
@@ -44,7 +68,8 @@ def calibrate_probability(
         row for row in unique_rows
         if _matches(row, target, ("sport", "stat", "platform"))
     ]
-    segment_samples = len(segment_peers)
+    segment_samples = (index.get(("prefix", target["sport"], target["stat"], target["platform"]), (0, 0))[0]
+                       if index is not None else len(segment_peers))
     maturity = (
         "mature" if segment_samples >= 500
         else "developing" if segment_samples >= 200
@@ -54,17 +79,19 @@ def calibrate_probability(
 
     for tier, fields, minimum in tiers:
         peers = [row for row in unique_rows if _matches(row, target, fields)]
-        if len(peers) < minimum:
+        prefix = "direction" if tier == "sport_stat_direction" else "prefix"
+        count, wins = (index.get((prefix, *(target[field] for field in fields)), (0, 0))
+                       if index is not None else (len(peers), sum(1 for row in peers if row.get("result") == "Win")))
+        if count < minimum:
             continue
-        wins = sum(1 for row in peers if row.get("result") == "Win")
         prior_strength = max(20.0, minimum / 2)
-        posterior = ((raw * prior_strength) + wins) / (prior_strength + len(peers))
-        uncertainty = 1.96 * ((posterior * (1.0 - posterior) / (prior_strength + len(peers))) ** 0.5)
+        posterior = ((raw * prior_strength) + wins) / (prior_strength + count)
+        uncertainty = 1.96 * ((posterior * (1.0 - posterior) / (prior_strength + count)) ** 0.5)
         cap = (
-            0.88 if len(peers) >= 500 and uncertainty <= 0.04
-            else 0.84 if len(peers) >= 300 and uncertainty <= 0.06
-            else 0.80 if len(peers) >= 200 and uncertainty <= 0.08
-            else 0.76 if len(peers) >= 100
+            0.88 if count >= 500 and uncertainty <= 0.04
+            else 0.84 if count >= 300 and uncertainty <= 0.06
+            else 0.80 if count >= 200 and uncertainty <= 0.08
+            else 0.76 if count >= 100
             else 0.72
         )
         calibrated = max(0.02, min(cap, posterior))
@@ -72,9 +99,9 @@ def calibrate_probability(
             "probability": round(calibrated * 100.0, 2),
             "raw_probability": round(raw * 100.0, 2),
             "tier": tier,
-            "sample_size": len(peers),
+            "sample_size": count,
             "uncertainty_points": round(uncertainty * 100.0, 2),
-            "paid_eligible": segment_samples >= 100 and len(peers) >= 50 and uncertainty <= 0.10,
+            "paid_eligible": segment_samples >= 100 and count >= 50 and uncertainty <= 0.10,
             "segment_sample_size": segment_samples,
             "segment_maturity": maturity,
             "segment_next_threshold": 100 if segment_samples < 100 else 200 if segment_samples < 200 else 500,

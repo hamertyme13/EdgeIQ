@@ -1,4 +1,4 @@
-from analytics.hierarchical_calibration import calibrate_probability
+from analytics.hierarchical_calibration import calibrate_probability, prepare_calibration
 
 
 def test_stat_aliases_share_calibration_without_inflating_independent_samples():
@@ -20,10 +20,13 @@ def test_stat_aliases_share_calibration_without_inflating_independent_samples():
     ]
 
     def check(stat, evidence):
-        return calibrate_probability(
-            0.60, sport="NBA", stat=stat, provider="PrizePicks", direction="Over",
+        params = dict(
+            sport="NBA", stat=stat, provider="PrizePicks", direction="Over",
             projection_source="verified_history_distribution", rows=evidence,
         )
+        result = calibrate_probability(0.60, **params)
+        assert result == calibrate_probability(0.60, **params, index=prepare_calibration(evidence))
+        return result
 
     duplicate = {**rows[0], "stat": "Rebounds + Assists"}
     other_stat = {**rows[0], "stat": "Pts+Rebs"}

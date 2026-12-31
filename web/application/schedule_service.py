@@ -37,7 +37,8 @@ def execute_scheduled_job(
                 "state": "waiting", "at": attempted_at, "message": message,
             }))
             return {"job": name, "result": result, "message": message}
-        if result.get("status") in {"failed", "error"} or result.get("ok") is False or result.get("skipped"):
+        if (result.get("status") in {"failed", "error"} or result.get("ok") is False
+                or (result.get("skipped") and name != "auto_paper_samples")):
             raise RuntimeError(f"Scheduled {name.replace('_', ' ')} did not complete.")
     except Exception:
         save_setting(f"daily_scheduler_job_status:{name}", json.dumps({

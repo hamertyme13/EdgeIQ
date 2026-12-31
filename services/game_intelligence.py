@@ -125,7 +125,7 @@ def _game_on_day(game_start: object, game_day: date) -> bool:
     return start.astimezone(ZoneInfo("America/New_York")).date() == game_day
 
 
-def latest_slate_predictions(sport: str = "", limit: int = 50, *, game_day: date | None = None) -> list[dict]:
+def latest_slate_predictions(sport: str = "", limit: int = 50, *, game_day: date | None = None, pregame_only: bool = False) -> list[dict]:
     """Return one display row per game while preserving both model snapshots."""
     rows = (
         GamePredictionRepository.latest_for_game_day(sport, game_day)
@@ -135,6 +135,18 @@ def latest_slate_predictions(sport: str = "", limit: int = 50, *, game_day: date
     grouped: dict[str, dict[str, dict]] = {}
     order: list[str] = []
     for row in rows:
+        if pregame_only:
+            try:
+                start = datetime.fromisoformat(str(row.get("game_start") or "").replace("Z", "+00:00"))
+                generated = datetime.fromisoformat(str(row.get("generated_at") or "").replace("Z", "+00:00"))
+                if start.tzinfo is None:
+                    continue
+                if generated.tzinfo is None:
+                    generated = generated.replace(tzinfo=UTC)
+                if generated >= start:
+                    continue
+            except ValueError:
+                continue
         if game_day is not None and not _game_on_day(row.get("game_start"), game_day):
             continue
         game_key = str(row.get("game_id") or row.get("game") or "")

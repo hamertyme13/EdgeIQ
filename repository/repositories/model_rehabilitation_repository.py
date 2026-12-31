@@ -13,6 +13,7 @@ from contextlib import suppress
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import case, func, or_
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -515,9 +516,32 @@ class ModelRehabilitationRepository:
     def shadow_status(evidence_rows: list[dict] | None = None, validation: dict | None = None) -> dict:
         if evidence_rows is not None:
             ModelRehabilitationRepository.reconcile_shadow(evidence_rows)
-        rows = ModelRehabilitationRepository.shadow_rows()
-        settled = [row for row in rows if row["result"] in {"Win", "Loss", "Push"}]
-        decisions = [row for row in settled if row["result"] in {"Win", "Loss"}]
+        ModelRehabilitationRepository._migrate_legacy_registry()
+        model = ShadowPredictionModel
+        settled_status = model.status.in_(("Win", "Loss", "Push"))
+        with SessionLocal() as session:
+            queued, cohorts, settled, unverified = session.query(
+                func.count(), func.count(func.distinct(model.cohort_date)),
+                func.count(case((settled_status, 1))),
+                func.count(case((settled_status & or_(model.outcome_source.is_(None), model.outcome_source == ""), 1))),
+            ).select_from(model).one()
+            decision_keys = session.query(model.independent_market_key).filter(model.status.in_(("Win", "Loss"))).statement
+            # Preserve deduplication against non-decision rows for each evaluated key.
+            evidence_query = session.query(
+                model.independent_market_key, model.player, model.team, model.sport, model.stat,
+                model.direction, model.platform, model.game, model.game_time, model.line, model.probability,
+                model.status.label("result"), model.outcome_source, model.predicted_at, model.settled_at,
+            )
+            # Legacy blank keys are derived in Python and can collide with stored keys.
+            if not session.query(model.id).filter(model.independent_market_key == "").first():
+                evidence_query = evidence_query.filter(model.independent_market_key.in_(decision_keys))
+            evidence = evidence_query.order_by(model.predicted_at.asc()).all()
+            rows = [dict(row._mapping) for row in evidence]
+            retry_times = session.query(model.game_time).filter(
+                model.status != "shadow_excluded", model.last_settlement_error.is_not(None),
+                model.last_settlement_error != "", model.settlement_attempts >= 3,
+            ).all()
+        decisions = [row for row in rows if row["result"] in {"Win", "Loss"}]
         wins = sum(row["result"] == "Win" for row in decisions)
         grouped = grouped_rolling_validation(rows, minimum_train=50, minimum_predictions=30)
         segments = {(row["sport"], row["stat"], row["platform"]) for row in decisions}
@@ -529,17 +553,11 @@ class ModelRehabilitationRepository:
             "closing_line_value": bool((validation.get("closing_line_value") or {}).get("tracked_legs", 0) >= 50),
             "chronological_holdout": bool((validation.get("holdout") or {}).get("ready") and (validation.get("holdout") or {}).get("passed")),
             "segment_coverage": len(segments) >= 5 and len({row["sport"] for row in decisions}) >= 2,
-            "verified_outcomes": all(row.get("outcome_source") for row in settled),
+            "verified_outcomes": unverified == 0,
         }
-        failures = sum(
-            1 for row in rows
-            if row.get("result") != "shadow_excluded"
-            and row.get("last_settlement_error")
-            and row.get("settlement_attempts", 0) >= 3
-            and _past_settlement_window(row.get("game_time"))
-        )
+        failures = sum(_past_settlement_window(game_time) for game_time, in retry_times)
         return {
-            "queued": len(rows), "settled": len(settled), "cohorts": len({row["cohort_date"] for row in rows}),
+            "queued": queued, "settled": settled, "cohorts": cohorts,
             "accuracy": round(wins / len(decisions) * 100.0, 1) if decisions else 0.0,
             "release_ready": all(gates.values()), "mode": "review" if all(gates.values()) else "shadow",
             "release_requirements": gates, "grouped_validation": grouped,

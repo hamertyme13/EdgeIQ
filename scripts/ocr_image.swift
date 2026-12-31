@@ -8,9 +8,16 @@ guard CommandLine.arguments.count == 2 else {
     exit(2)
 }
 
-let imageURL = URL(fileURLWithPath: CommandLine.arguments[1])
+let input = CommandLine.arguments[1]
+let source = input == "-"
+    ? CGImageSourceCreateWithData(FileHandle.standardInput.readDataToEndOfFile() as CFData, nil)
+    : CGImageSourceCreateWithURL(URL(fileURLWithPath: input) as CFURL, nil)
 guard
-    let imageSource = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
+    let imageSource = source,
+    let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [String: Any],
+    let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
+    let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
+    width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 25_000_000,
     let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil)
 else {
     FileHandle.standardError.write(Data("The image could not be decoded.\n".utf8))
@@ -19,7 +26,8 @@ else {
 
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
-request.usesLanguageCorrection = true
+// A standalone multiplier such as "3x" is not a dictionary word.
+request.usesLanguageCorrection = input != "-"
 request.recognitionLanguages = ["en-US"]
 
 do {

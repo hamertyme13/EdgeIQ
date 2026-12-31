@@ -1707,31 +1707,26 @@ def test_generator_game_picker_falls_back_to_all_sports_briefing(monkeypatch):
     assert [row["player"] for row in rows] == ["NBA Player"]
 
 
-def test_provider_refresh_defers_when_maintenance_is_active(monkeypatch):
-    from contextlib import contextmanager
-
-    @contextmanager
-    def unavailable_lock(name):
-        assert name == "briefing-and-calibration"
-        yield False
-
+def test_provider_refresh_runs_while_calibration_owns_maintenance_lane(monkeypatch):
     queued = {}
 
     def capture_job(kind, task, **kwargs):
         queued["task"] = task
         return {"job_id": "test-refresh", "status": "queued"}
 
-    monkeypatch.setattr(web_app, "named_operation_lock", unavailable_lock)
     monkeypatch.setattr(web_app.background_jobs, "submit", capture_job)
-    monkeypatch.setattr(
-        web_app, "_fetch_platform_props",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("refresh must wait")),
-    )
+    monkeypatch.setattr(web_app.SettingsRepository, "set", lambda *args: None)
 
-    web_app._start_provider_refresh_job("PrizePicks", "WNBA")
+    def fetch(platform, *, force_refresh, sport_filter, **kwargs):
+        assert (platform, force_refresh, sport_filter) == ("PrizePicks", True, "NBA")
+        return [{"sport": "NBA"}, {"sport": "WNBA"}]
 
-    with pytest.raises(RuntimeError, match="Another data refresh is running"):
-        queued["task"](SimpleNamespace(update=lambda *args: None))
+    monkeypatch.setattr(web_app, "_fetch_platform_props", fetch)
+    web_app._start_provider_refresh_job("PrizePicks", "NBA")
+    with web_app._maintenance_lane("paper calibration") as acquired:
+        assert acquired
+        result = queued["task"](SimpleNamespace(update=lambda *args: None))
+    assert result["offers"] == 1
 
 
 def test_provider_archive_waits_for_maintenance_lock(monkeypatch):
@@ -1885,6 +1880,29 @@ def test_daily_briefing_scan_lock_preserves_active_scan(monkeypatch):
     assert scan["id"] == active["id"]
     assert json.loads(store[web_app.DAILY_SCAN_STATUS_KEY])["id"] == active["id"]
     assert web_app.DAILY_SCAN_LOG_KEY not in store
+
+
+def test_manual_provider_briefing_waits_for_refresh_lock(monkeypatch):
+    from contextlib import contextmanager
+
+    attempts = iter((False, True))
+    updates = []
+
+    @contextmanager
+    def lock(_name):
+        yield next(attempts)
+
+    monkeypatch.setattr(web_app, "named_operation_lock", lock)
+    monkeypatch.setattr(web_app, "_daily_scan_status_payload", lambda *_: {})
+    monkeypatch.setattr(web_app, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
+    monkeypatch.setattr(web_app, "_new_daily_scan", lambda *_: {"id": "new"})
+    monkeypatch.setattr(web_app, "_update_daily_scan", lambda *args: updates.append(args))
+    monkeypatch.setattr(web_app, "_run_daily_briefing_scan_unlocked",
+                        lambda *args, **kwargs: {"id": args[2], "status": "ready", "before": kwargs["boards_before_wait"]})
+    result = web_app._run_daily_briefing_scan("PrizePicks", "NBA", "my-scan", "manual-provider-refresh")
+    assert result["id"] == "my-scan" and result["status"] == "ready"
+    assert isinstance(result["before"], dict)
+    assert updates[0][1:4] == ("scanning_props", "Waiting for another data refresh to finish.", 1)
 
 
 def test_daily_briefing_scan_lock_marks_its_own_scan_failed(monkeypatch):
@@ -3065,6 +3083,7 @@ def test_expanded_stat_mapping_preserves_major_sport_props():
     assert _stat_from_text("Pitcher Strikeouts") == StatType.PITCHER_STRIKEOUTS
     assert _stat_from_text("Receiving Yards") == StatType.RECEIVING_YARDS
     assert _stat_from_text("Shots on Goal") == StatType.SHOTS_ON_GOAL
+    assert _stat_from_text("SOG") == StatType.SHOTS_ON_GOAL
     assert _stat_from_text("Significant Strikes") == StatType.SIGNIFICANT_STRIKES
 
 
@@ -3946,6 +3965,32 @@ def test_bankroll_strategy_round_trips_guardrails(monkeypatch):
     assert body["strategy"]["paper_first"] is True
 
 
+def test_ask_positive_ev_filters_before_selection(monkeypatch):
+    previews = {
+        "loss": {"all_hit_probability": 32, "expected_value": -4},
+        "even": {"all_hit_probability": 100 / 3, "expected_value": 0},
+        "win": {"all_hit_probability": 34, "expected_value": 2},
+        "best": {"all_hit_probability": 38.75, "expected_value": 16.25},
+    }
+    monkeypatch.setattr(web_app, "_parlay_chat_suggestions", lambda *a: (list(previews), {}))
+    monkeypatch.setattr(web_app, "_ask_preview_3x", lambda items: [previews[item] for item in items])
+    monkeypatch.setattr(web_app, "_serialize_ask_suggestion", lambda item: {"id": item})
+    monkeypatch.setattr(web_app, "_serialize_suggestion", lambda item: {"id": item})
+    monkeypatch.setattr(web_app, "local_parlay_response", lambda *a: ("", None))
+    monkeypatch.setattr(web_app, "local_model_card", lambda *a: {})
+    monkeypatch.setattr(web_app, "_assistant_parlay_response", lambda *a: (None, None, "", ""))
+    request = ParlayChatPayload(message="NBA 2 legs", positive_ev_3x=True)
+    result = ai_parlay_chat(request)
+    assert result["request"]["standard_only"]
+    assert result["suggestion"]["id"] == "best"
+    assert [item["id"] for item in result["alternatives"]] == ["win"]
+    del previews["best"]
+    del previews["win"]
+    result = ai_parlay_chat(request)
+    assert result["suggestion"] is None
+    assert result["search"]["positive_cards"] == 0
+
+
 def test_ai_parlay_chat_falls_back_to_best_candidate(monkeypatch):
     raw_props = [
         {"player": "A", "team": "AAA", "league": "WNBA", "stat": "Points", "line": 20.5, "trending_count": 100000},
@@ -3994,6 +4039,22 @@ def test_ai_parlay_chat_uses_message_sport_and_leg_count_without_openai(monkeypa
     assert "best 4-leg parlay for WNBA" in body["message"]
 
 
+def test_ai_parlay_chat_stat_filters_cover_supported_markets():
+    from models.stat_type import StatType
+
+    for stat in StatType:
+        assert _parse_parlay_request(f"2-leg card with {stat.value}")["requested_stats"] == [stat.value]
+    assert _parse_parlay_request("NBA only Rebounds and Assists")["requested_stats"] == ["Rebounds", "Assists"]
+    assert _parse_parlay_request("NBA Rebounds + Assists")["requested_stats"] == ["Rebounds + Assists"]
+    assert _parse_parlay_request("NFL pass yds and carries")["requested_stats"] == ["Passing Yards", "Rush Attempts"]
+
+
+def test_ai_parlay_chat_recognizes_both_combo_stats():
+    request = _parse_parlay_request("2-leg NBA with Points + Rebounds + Assists and Points + Assists")
+    assert request["requested_stats"] == ["Points + Rebounds + Assists", "Points + Assists"]
+    assert _parse_parlay_request("NBA PRA")["requested_stats"] == ["Points + Rebounds + Assists"]
+
+
 def test_ai_parlay_chat_parses_risk_and_confirmation_intent():
     request = _parse_parlay_request("Give me a safer confirmed 2-leg parlay for hockey", "All Sports")
 
@@ -4001,6 +4062,24 @@ def test_ai_parlay_chat_parses_risk_and_confirmation_intent():
     assert request["leg_count"] == 2
     assert request["risk_profile"] == "safe"
     assert request["confirmed_only"] is True
+
+
+def test_ai_parlay_chat_balanced_retry_is_explicit(monkeypatch):
+    calls = []
+
+    def search(platform, request, relaxed=False):
+        calls.append((request["risk_profile"], request["sport"], request["direction_filter"],
+                      request["leg_count"], request["game_keys"], request["standard_only"], relaxed))
+        return [], {}
+
+    monkeypatch.setattr(web_app, "_parlay_chat_suggestions", search)
+    payload = ParlayChatPayload(message="safer 2-leg NBA only Unders", game_keys=["game"], standard_only=True)
+    first = ai_parlay_chat(payload)
+    assert first["search"]["can_try_balanced"]
+    assert len(calls) == 1
+    retry = ai_parlay_chat(payload.model_copy(update={"try_balanced": True}))
+    assert retry["request"]["risk_profile"] == "balanced"
+    assert calls == [(risk, "NBA", "Under", 2, ["game"], True, False) for risk in ("safe", "balanced")]
 
 
 def test_ai_parlay_chat_preserves_confirmed_direction_and_size(monkeypatch):
@@ -4084,9 +4163,10 @@ def test_ai_parlay_chat_returns_structured_context(monkeypatch):
     body = ai_parlay_chat(ParlayChatPayload(message="safer 3 leg WNBA", platform="PrizePicks", sport="All Sports"))
 
     assert body["request"]["risk_profile"] == "safe"
-    assert body["search"]["relaxed"] is True
-    assert body["search"]["exclude_correlated"] is False
-    assert body["local_model"]["reasons"]
+    assert body["search"]["relaxed"] is False
+    assert body["search"]["exclude_correlated"] is True
+    assert body["suggestion"] is None
+    assert body["search"]["can_try_balanced"] is True
     assert "alternatives" in body
 
 
@@ -4502,13 +4582,29 @@ def test_place_recommended_real_entry_still_requires_verified_settlement(monkeyp
     assert "cannot be tracked automatically" in exc_info.value.detail
 
 
-def test_auto_paper_calibration_creates_zero_wager_paper_entries(monkeypatch):
+@pytest.mark.parametrize("snapshot_read_fails", [False, True])
+def test_auto_paper_calibration_creates_zero_wager_paper_entries(monkeypatch, snapshot_read_fails):
     raw_props = [
         {"player": "A", "team": "AAA", "league": "WNBA", "stat": "Points", "line": 20.5, "trending_count": 100000, "platform": "PrizePicks"},
         {"player": "B", "team": "BBB", "league": "WNBA", "stat": "Assists", "line": 7.5, "trending_count": 90000, "platform": "PrizePicks"},
         {"player": "C", "team": "CCC", "league": "WNBA", "stat": "Rebounds", "line": 8.5, "trending_count": 80000, "platform": "PrizePicks"},
     ]
     saved = {}
+    now = datetime.now(ZoneInfo("America/New_York")).replace(hour=12, minute=0, second=0, microsecond=0).astimezone(UTC)
+    monkeypatch.setattr(web_app, "utc_now", lambda: now.replace(tzinfo=None))
+    for index, prop in enumerate(raw_props):
+        prop.update(projection_id=f"projection-{index}",
+                    game_time=(now + timedelta(hours=1)).isoformat())
+    def get_snapshot(_id):
+        if snapshot_read_fails:
+            raise RuntimeError("Offer storage unavailable")
+        return {
+            "last_observed_at": (now - timedelta(seconds=5)).isoformat(),
+            "expires_at": (now + timedelta(minutes=4)).isoformat(),
+            "game_start": raw_props[0]["game_time"],
+        }
+
+    monkeypatch.setattr(web_app.ProviderOfferSnapshotRepository, "get", get_snapshot)
     monkeypatch.setattr(web_app.EntryRepository, "all", lambda: [])
     monkeypatch.setattr(web_app.EntryRepository, "pending", lambda: [])
     monkeypatch.setattr(web_app.BetRepository, "get_all", lambda self: [])
@@ -4552,6 +4648,12 @@ def test_auto_paper_calibration_creates_zero_wager_paper_entries(monkeypatch):
     assert "auto_paper_calibration" in saved["payload"]["audit_snapshot"]
     assert '"schema_version": 2' in saved["payload"]["audit_snapshot"]
     assert "all_hit_probability" in json.loads(saved["payload"]["audit_snapshot"])["model_payout_analysis"]
+    shadow = json.loads(saved["payload"]["audit_snapshot"]).get("kelly_shadow_forecast")
+    if snapshot_read_fails:
+        assert shadow is None
+    else:
+        assert shadow["scope"] == "all_hit_on_decisive_legs_only"
+        assert shadow["eligible_for_live_kelly"] is False
 
 
 def test_auto_paper_calibration_dry_run_does_not_save(monkeypatch):
@@ -4781,7 +4883,9 @@ def test_auto_paper_reserves_one_two_leg_slot_for_qualified_60_percent_card(monk
     monkeypatch.setattr(web_app.BetRepository, "get_all", lambda self: [])
     monkeypatch.setattr(web_app.PredictionLedgerRepository, "calibration_rows", lambda sport: [])
     monkeypatch.setattr(web_app, "_calibration_learning_targets", lambda *args: [])
-    monkeypatch.setattr(web_app, "_paper_calibration_suggestions", lambda *args, **kwargs: [object()])
+    monkeypatch.setattr(web_app, "_paper_calibration_suggestions", lambda *args, **kwargs: [SimpleNamespace(entry=object())])
+    monkeypatch.setattr(web_app, "_entry_payout_analysis", lambda entry: {})
+    monkeypatch.setattr(web_app, "entry_recommendation", lambda entry, payout: {"score": 70})
     monkeypatch.setattr(web_app, "evaluated_standard_card_probability", lambda suggestion: 62.5)
     monkeypatch.setattr(web_app, "_auto_paper_board_diagnostics", lambda *args: {})
 
@@ -4822,6 +4926,53 @@ def test_high_only_retry_skips_backtest_and_full_calibration_batch(monkeypatch):
     assert result["high_probability"]["status"] == "no_qualifying_card"
 
 
+def test_paper_job_waits_for_busy_lane_and_dedupes_only_identical_requests(monkeypatch):
+    from contextlib import contextmanager
+
+    lock_attempts = iter((False, True))
+    phases = []
+    jobs = []
+
+    @contextmanager
+    def lock(_name):
+        yield next(lock_attempts)
+
+    monkeypatch.setattr(web_app, "named_operation_lock", lock)
+    monkeypatch.setattr(web_app, "_maintenance_owner", "the briefing scan")
+    monkeypatch.setattr(web_app.time, "sleep", lambda _: None)
+    monkeypatch.setattr(web_app.background_jobs, "submit", lambda kind, task, **kwargs: (
+        jobs.append((task, kwargs["dedupe_key"])) or {"job_id": str(len(jobs))}
+    ))
+    monkeypatch.setattr(web_app, "_auto_paper_calibration_unlocked", lambda payload: {
+        "created_count": 1, "requested_count": 1, "dry_run": payload.dry_run,
+        "created": [{"id": 1, "audit": {"kelly_shadow_forecast": {"schema_version": 1}}}],
+    })
+    draft = AutoPaperCalibrationPayload(sport="NBA", dry_run=True)
+    web_app._start_auto_paper_calibration_job(draft)
+    web_app._start_auto_paper_calibration_job(draft.model_copy(update={"dry_run": False}))
+    assert jobs[0][1] != jobs[1][1]
+    result = jobs[0][0](SimpleNamespace(update=lambda progress, phase: phases.append(phase)))
+    assert phases[0] == "Waiting for the briefing scan to finish."
+    assert result["message"] == "Previewed 1 of 1 paper calibration cards."
+    assert result["shadow_forecasts_saved"] == 0
+    monkeypatch.setattr(web_app, "named_operation_lock", lambda _: __import__("contextlib").nullcontext(True))
+    assert jobs[1][0](SimpleNamespace(update=lambda *_: None))["shadow_forecasts_saved"] == 1
+
+
+@pytest.mark.parametrize("game_time", ["", "2020-01-01T00:00:00Z"])
+def test_pregame_paper_save_rejects_started_or_unknown_legs(monkeypatch, game_time):
+    monkeypatch.setattr(web_app, "_serialize_suggestion", lambda _, **_kwargs: {
+        "entry": {"props": [{"game_time": "2099-01-01T00:00:00Z"}, {"game_time": game_time}]},
+    })
+    monkeypatch.setattr(web_app.EntryRepository, "save", lambda *a, **k: pytest.fail("must not save"))
+    created, skipped = [], []
+    assert not web_app._append_calibration_entry(
+        object(), {}, AutoPaperCalibrationPayload(pregame_only=True), {}, set(), created, skipped,
+    )
+    assert not created
+    assert "start time" in skipped[0]["reason"]
+
+
 def test_qualified_paper_sample_saves_probability_for_accuracy_tracker(monkeypatch):
     saved = {}
     entry_payload = {"props": [
@@ -4829,7 +4980,9 @@ def test_qualified_paper_sample_saves_probability_for_accuracy_tracker(monkeypat
         {"player": "C", "stat": "Points", "direction": "Under", "line": 18.5, "game": "C @ D"},
     ]}
     suggestion = SimpleNamespace(entry=object())
-    monkeypatch.setattr(web_app, "_serialize_suggestion", lambda value: {
+    monkeypatch.setattr(web_app, "_entry_payout_analysis", lambda entry: {"all_hit_probability": 62.5})
+    monkeypatch.setattr(web_app, "entry_recommendation", lambda entry, payout: {"grade": "B", "score": 83})
+    monkeypatch.setattr(web_app, "_serialize_suggestion", lambda value, **_kwargs: {
         "entry": entry_payload, "grade": "B", "action": "Track on Paper", "score": 70, "leg_count": 2,
     })
     monkeypatch.setattr(web_app, "prepare_entry_analysis", lambda *args, **kwargs: (
@@ -4847,12 +5000,65 @@ def test_qualified_paper_sample_saves_probability_for_accuracy_tracker(monkeypat
     assert saved["wager"] == 0.0
     audit = json.loads(saved["audit_snapshot"])
     assert audit["target"]["type"] == "HighProbability"
+    assert audit["score_version"] == "entry-analysis-100-v1"
+    assert audit["recommendation"]["score"] == 83
     assert audit["model_payout_analysis"]["all_hit_probability"] == 62.5
     stats = EntryRepository._recommendation_accuracy([{
         "status": "Settled", "result": "Win", "audit_snapshot": saved["audit_snapshot"],
     }])
     assert stats["tracked"] == 1
     assert stats["wins"] == 1
+
+
+def test_alternate_paper_slots_are_separate_and_skip_recorded_cards(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(web_app, "game_start_status", lambda prop: "upcoming")
+    monkeypatch.setattr(web_app, "_paper_calibration_prop_pool", lambda props, sport: props)
+    monkeypatch.setattr(web_app, "_paper_entry_is_today", lambda entry: True)
+    rows = [{"platform": "PrizePicks", "league": "NBA", "line_offer_type": kind, "player": name}
+            for kind in ("standard", "goblin", "demon") for name in ("A", "B")]
+    created = []
+
+    def suggest(pool, sport, platform, **kwargs):
+        kind = kwargs["line_mode"]
+        assert all(p["line_offer_type"] == kind for p in pool)
+        assert kwargs["direction_filter"] == "Over"
+        legs = [SimpleNamespace(line_offer_type=kind, direction="Over") for p in pool]
+        return [SimpleNamespace(entry=SimpleNamespace(props=legs))]
+
+    def append(candidate, target, payload, *args):
+        assert payload.dry_run and payload.pregame_only
+        created.append({"entry_mode": "paper", "audit_snapshot": {"target": target}})
+        return True
+
+    monkeypatch.setattr(web_app, "suggest_entries", suggest)
+    monkeypatch.setattr(web_app, "_append_calibration_entry", append)
+    payload = AutoPaperCalibrationPayload(dry_run=True)
+    slots = web_app._alternate_paper_slots(payload, "NBA", rows, [], set(), created, [])
+    assert slots == {"goblin": "created", "demon": "created"}
+    retry = web_app._alternate_paper_slots(payload, "NBA", rows, created, set(), created, [])
+    assert retry == {"goblin": "already_recorded", "demon": "already_recorded"}
+    assert len(created) == 2
+
+
+def test_alternate_retry_only_rechecks_changed_offers(monkeypatch):
+    monkeypatch.setattr(web_app, "game_start_status", lambda prop: "upcoming")
+    monkeypatch.setattr(web_app, "_paper_calibration_prop_pool", lambda props, sport: props)
+    calls = []
+    monkeypatch.setattr(web_app, "suggest_entries", lambda *args, **kw: calls.append(kw["line_mode"]) or [])
+    payload = AutoPaperCalibrationPayload(dry_run=True)
+    rows = [{"platform": "PrizePicks", "league": "NBA", "line_offer_type": kind, "player": name}
+            for kind in ("goblin", "demon") for name in ("A", "B")]
+    previous = {}
+    web_app._alternate_paper_slots(payload, "NBA", rows, [], set(), [], [], previous)
+    assert calls == ["goblin", "demon"]
+    calls.clear()
+    web_app._alternate_paper_slots(payload, "NBA", rows, [], set(), [], [], {}, previous)
+    assert calls == []
+    rows[0]["line"] = 12.5
+    web_app._alternate_paper_slots(payload, "NBA", rows, [], set(), [], [], {}, previous)
+    assert calls == ["goblin"]
 
 
 def test_automatic_retry_uses_high_only_after_daily_batch_started(monkeypatch):
@@ -5030,7 +5236,9 @@ def test_paper_calibration_status_shows_qualified_card_by_sport(monkeypatch):
     result = web_app._paper_calibration_status_payload()
 
     sport = result["sports"][0]
-    assert sport["target"] == 6
+    assert sport["target"] == 8
+    assert sport["line_coverage"]["standard"]["created"] == 1
+    assert sport["line_coverage"]["goblin"]["created"] == 0
     assert sport["high_probability"] == {
         "status": "covered", "created": 1, "best_card_probability": 62.4, "reason": "",
     }
@@ -6112,6 +6320,19 @@ def test_ev_scanner_ranks_positive_ev_props(monkeypatch):
     assert body["ev_basis"] == "assumed_american_odds"
 
 
+def test_ev_scanner_line_comparison_without_assumed_odds(monkeypatch):
+    offer = {"player": "A", "team": "AAA", "league": "NBA", "stat": "Points", "line": 20.5,
+             "game": "AAA @ BBB", "game_time": "2027-01-01T20:00:00Z", "platform": "PrizePicks"}
+    monkeypatch.setattr(web_app, "_fetch_props", lambda *_: [offer, {**offer, "platform": "Underdog", "line": 21.5}])
+    monkeypatch.setattr(web_app, "_analyzed_feed_prop", lambda p: {
+        **p, "sport": "NBA", "direction": "Over", "confidence": 55, "edge": 1, "hit_rate": {"estimated_hit_rate": 55},
+    })
+    result = ev_scanner(line_only=True)
+    assert result["odds"] is None
+    assert [p["line_advantage"] for p in result["props"]] == [1, -1]
+    assert all(p["expected_value"] is None for p in result["props"])
+
+
 def test_ev_scanner_rejects_invalid_american_odds():
     from fastapi.testclient import TestClient
 
@@ -6485,8 +6706,8 @@ def test_bets_endpoint_includes_completed_entry_leg_final_stats(monkeypatch):
     monkeypatch.setattr(web_app.EntryRepository, "sync_settled_to_bet_history", lambda: {"synced": 0})
     monkeypatch.setattr(
         web_app.EntryRepository,
-        "all",
-        lambda: [
+        "settled_page",
+        lambda _limit: ([
             {
                 "id": 77,
                 "platform": "PrizePicks",
@@ -6518,7 +6739,7 @@ def test_bets_endpoint_includes_completed_entry_leg_final_stats(monkeypatch):
                     }
                 ],
             }
-        ],
+        ], 1),
     )
     monkeypatch.setattr(web_app.BetRepository, "get_all", lambda self, include_synced_entries=False: [])
 
@@ -6545,7 +6766,7 @@ def test_completed_entry_does_not_infer_missing_card_forecast():
 
 def test_bets_endpoint_does_not_return_synced_entry_mirrors(monkeypatch):
     calls = []
-    monkeypatch.setattr(web_app.EntryRepository, "all", lambda: [])
+    monkeypatch.setattr(web_app.EntryRepository, "settled_page", lambda _limit: ([], 0))
     monkeypatch.setattr(
         web_app.BetRepository,
         "get_all",
@@ -6556,6 +6777,22 @@ def test_bets_endpoint_does_not_return_synced_entry_mirrors(monkeypatch):
 
     assert body["bets"] == []
     assert calls == [False]
+
+
+def test_settled_ledger_passes_filters_and_reports_filtered_total(monkeypatch):
+    from web.routers.portfolio import settled_ledger
+
+    calls = []
+
+    def page(limit, offset, **filters):
+        calls.append((limit, offset, filters))
+        return [], 41
+
+    monkeypatch.setattr(web_app.EntryRepository, "settled_page", page)
+    result = settled_ledger(limit=20, offset=20, entry_id=77, mode="real", platform="PrizePicks")
+    assert calls == [(20, 20, {"entry_id": 77, "mode": "real", "platform": "PrizePicks"})]
+    assert result["summary"]["completed_entries"] == 41
+    assert result["entries"] == []
 
 
 def test_final_stat_import_endpoint_saves_rows(monkeypatch):

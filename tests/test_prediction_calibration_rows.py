@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import repository.repositories.prediction_ledger_repository as ledger_module
@@ -7,9 +8,13 @@ from repository.models.prediction_record_model import PredictionRecordModel
 from repository.repositories.prediction_ledger_repository import PredictionLedgerRepository
 
 
-def test_calibration_rows_only_reads_settled_nonlegacy_fields(db_session, monkeypatch):
-    monkeypatch.setattr(ledger_module, "SessionLocal", sessionmaker(bind=db_session.connection()))
+def test_calibration_rows_only_reads_settled_nonlegacy_fields(monkeypatch):
+    engine = create_engine("sqlite://")
+    PredictionRecordModel.__table__.create(engine)
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr(ledger_module, "SessionLocal", sessions)
     monkeypatch.setattr(PredictionLedgerRepository, "_ensure_schema", lambda: None)
+    db_session = sessions()
     for index, (sport, outcome, legacy) in enumerate((
         ("WNBA", "Win", False),
         ("WNBA", "", False),
@@ -25,7 +30,8 @@ def test_calibration_rows_only_reads_settled_nonlegacy_fields(db_session, monkey
             feature_snapshot="large private feature payload",
             predicted_at=datetime.now(UTC),
         ))
-    db_session.flush()
+    db_session.commit()
+    db_session.close()
 
     rows = PredictionLedgerRepository.calibration_rows("WNBA")
 

@@ -90,6 +90,8 @@ class Prop:
     leg_recommendation_snapshot_id: str = ""
 
     provider_offer_verified: bool = False
+    parlayapi_check: str = ""
+    parlayapi_observed_at: str = ""
 
     model_version: str = ""
 
@@ -100,3 +102,4 @@ class Prop:
     forecast_paid_eligible: bool = False
 
     adjusted_odds: bool = False
+    preferred_direction: str = ""

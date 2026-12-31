@@ -263,6 +263,10 @@ def _chronological_board_holdout(rows: list[dict]) -> dict:
             "earlier_sample_count": len(earlier),
             "earlier_hit_rate": round(prior_rate * 100, 1) if prior_rate is not None else None,
             "earlier_hit_rate_brier": prior_brier,
+            "skill_vs_earlier_hit_rate": (
+                round(1 - forecast_metrics["brier"] / prior_brier, 4)
+                if prior_brier and forecast_metrics["brier"] is not None else None
+            ),
         },
         "forecast_vs_exact_line": {
             "status": "line_lower_error" if mae_difference > 0 else "forecast_lower_error" if mae_difference < 0 else "equal_error",

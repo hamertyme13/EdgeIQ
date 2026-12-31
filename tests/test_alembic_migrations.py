@@ -132,7 +132,14 @@ def test_alembic_can_downgrade_to_base_and_upgrade_again(tmp_path: Path) -> None
             "SELECT sql FROM sqlite_master WHERE type='index' AND name='ix_board_offer_pending_retry'"
         ).fetchone()[0]
 
-    assert revision == "u14b6a9d3f52"
+    assert revision == "w16e9c8f3d74"
+    with sqlite3.connect(database_path) as connection:
+        assert {row[1] for row in connection.execute("PRAGMA table_info(simlab_runs)")} == {
+            "run_id", "created_at", "engine_version", "inputs", "result",
+        }
+        assert {row[1] for row in connection.execute("PRAGMA table_info(streaks)")} == {
+            "id", "slot", "created_day", "status", "state",
+        }
     assert evidence_exists == 1
     assert product_events_exist == 1
     assert research_sessions_exist == 1
@@ -196,6 +203,6 @@ def test_beta_migration_reconciles_tables_created_before_alembic_upgrade(tmp_pat
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'beta_%'"
         ).fetchone()[0]
 
-    assert revision == "u14b6a9d3f52"
+    assert revision == "w16e9c8f3d74"
     assert beta_table_count == 4
     assert {"user_id", "session_id"} <= product_event_columns

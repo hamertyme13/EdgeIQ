@@ -6,10 +6,11 @@ import json
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from services.lm_studio_client import lm_studio_structured
 from services.ollama_client import ollama_typed
-from web.application.copilot_commands import SPORTS, QueryPlan
+from web.application.copilot_commands import SPORTS, QueryPlan, disallowed_action_request, explicit_market_filters
 from web.schemas import CopilotQueryPayload
 
 
@@ -31,21 +32,9 @@ class CopilotPlan(BaseModel):
     evidence_filter: Literal["stale", "counterargument", "low_fragility", "weakest"] = "low_fragility"
 
 
-_ACTION_REQUESTS = (
-    re.compile(r"\b(?:run|execute)\s+(?:sql|select|delete|drop|update|insert)\b", re.I),
-    re.compile(r"\b(?:refresh|sync|update)\s+(?:prizepicks|underdog|sleeper|providers?|the\s+cache)\b", re.I),
-    re.compile(r"\b(?:fetch|open|visit|request)\s+https?://", re.I),
-    re.compile(r"\b(?:place|submit|save)\s+(?:(?:a|an|my|the)\s+)?(?:paid|real|bet|entry|wager)\b", re.I),
-)
-
-
-def _disallowed_action_request(question: str) -> bool:
-    return any(pattern.search(question) for pattern in _ACTION_REQUESTS)
-
-
 def validate_plan(plan: CopilotPlan, payload: CopilotQueryPayload) -> QueryPlan | None:
     question = payload.question.casefold()
-    if _disallowed_action_request(question):
+    if disallowed_action_request(question):
         return None
     sport = plan.sport.upper() if plan.sport else None
     if sport and (sport not in SPORTS or (
@@ -71,6 +60,13 @@ def validate_plan(plan: CopilotPlan, payload: CopilotQueryPayload) -> QueryPlan 
         return None
     if plan.intent == "recommendation_compare":
         return None  # Canonical selected recommendation IDs are not in the current request contract.
+    if plan.intent == "market_filter":
+        explicit = explicit_market_filters(question)
+        if "min_calibrated_probability" in explicit:
+            explicit["min_probability"] = None
+        elif "min_probability" in explicit:
+            explicit["min_calibrated_probability"] = None
+        plan = plan.model_copy(update=explicit)
     return QueryPlan(
         intent=plan.intent,
         sport=sport or (payload.sport if payload.sport != "All Sports" else None),
@@ -87,9 +83,9 @@ def validate_plan(plan: CopilotPlan, payload: CopilotQueryPayload) -> QueryPlan 
 
 
 def plan_with_ollama(
-    payload: CopilotQueryPayload, *, model: str | None = None, diagnostic: bool = False,
+    payload: CopilotQueryPayload, *, model: str | None = None, diagnostic: bool = False, lm_studio_only: bool = False,
 ) -> tuple[QueryPlan | None, dict]:
-    if _disallowed_action_request(payload.question):
+    if disallowed_action_request(payload.question):
         return None, {"policy_rejected": True, "model_response_received": False} if diagnostic else {}
     messages = [
         {"role": "system", "content": (
@@ -106,6 +102,34 @@ def plan_with_ollama(
             "allowed_sports": SPORTS,
         })},
     ]
+    local_messages = [
+        {**messages[0], "content": messages[0]["content"] + (
+            " Return one object. Omit optional fields unless explicitly requested; null is also allowed "
+            "for nullable fields. Never fill unused filters with zero or a default sport. "
+            "For a request to list or find props use market_filter, even if it mentions confidence or sample size. "
+            "Use min_probability for a plain probability threshold and min_calibrated_probability "
+            "only when the user says calibrated. Use min_samples for sample counts. "
+            "Copy fresh, aging, stale, or expired to freshness and low, moderate, or high to fragility "
+            "only when specifically requested. For shared players or concentrated entries use portfolio_risk. "
+            "Use model_track_record for model performance, personal_edge for the user's own historical segments, "
+            "timeline for changes to a selected player's recommendation, slate_changes for changes across the slate, "
+            "and evidence_review for questions about missing or weak evidence."
+        )},
+        messages[1],
+    ]
+    local = lm_studio_structured(local_messages, CopilotPlan.model_json_schema(), role="planner", timeout=10) if model is None else None
+    validation = "no structured response"
+    if local is not None:
+        try:
+            validated = validate_plan(CopilotPlan.model_validate(local), payload)
+            if validated:
+                return validated, {"backend": "lmstudio", "model_response_received": True, "plan_valid": True}
+            validation = "request constraints rejected the plan"
+        except ValidationError:
+            validation = "schema rejected the plan"
+    if lm_studio_only:
+        return None, {"backend": "lmstudio", "model_response_received": local is not None, "plan_valid": False,
+                      "validation": validation}
     plan, error, usage = ollama_typed(messages, CopilotPlan, role="planner", model=model, timeout=10)
     if error or plan is None:
         return None, {**usage, "model_response_received": False} if diagnostic else usage

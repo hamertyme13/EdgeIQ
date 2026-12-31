@@ -151,6 +151,10 @@ def correlated_win_count_distribution(
 ) -> dict[int, float]:
     if not probabilities:
         return {0: 1.0}
+    # Avoid simulation noise moving an independent card across break-even.
+    if all(value == (row == col) for row, values in enumerate(correlation_matrix)
+           for col, value in enumerate(values)):
+        return win_count_distribution(probabilities)
     factor = _cholesky(correlation_matrix)
     if factor is None:
         return win_count_distribution(probabilities)

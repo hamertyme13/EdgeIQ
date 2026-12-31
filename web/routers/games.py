@@ -1,10 +1,10 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query
 
 from services.background_jobs import background_jobs
-from services.game_intelligence import predict_slate
+from services.game_intelligence import latest_slate_predictions, predict_slate
 from web.application.game_intelligence_service import (
     evaluation_payload,
     game_detail_payload,
@@ -20,6 +20,14 @@ router = APIRouter(prefix="/api/game-intelligence", tags=["game-intelligence"])
 @router.get("/slate")
 def game_slate(sport: str = "WNBA", refresh: bool = False) -> dict:
     return slate_payload(sport, refresh)
+
+
+@router.get("/yesterday")
+def yesterday_games(sport: str = "NBA") -> dict:
+    day = datetime.now(ZoneInfo("America/New_York")).date() - timedelta(days=1)
+    return {"game_day": day.isoformat(), "games": latest_slate_predictions(
+        sport.strip().upper(), 100, game_day=day, pregame_only=True,
+    )}
 
 
 @router.post("/refresh")
@@ -41,8 +49,8 @@ def refresh_game_slate(sport: str = "WNBA") -> dict:
 
 
 @router.get("/evaluation")
-def game_evaluation(model_version: str = Query(default="")) -> dict:
-    return evaluation_payload(model_version)
+def game_evaluation(model_version: str = Query(default=""), sport: str = "") -> dict:
+    return evaluation_payload(model_version, sport=sport.strip().upper())
 
 
 @router.get("/games/{game_id}")

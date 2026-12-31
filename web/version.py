@@ -1,1 +1,1 @@
-STATIC_ASSET_VERSION = "20261223-lockdown-kelly"
+STATIC_ASSET_VERSION = "20261228-card-review"

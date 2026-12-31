@@ -764,12 +764,16 @@ def bets_payload(
     serialize_entry: Callable[[dict, dict[int, dict], dict], dict],
     load_settlement_evidence: Callable[[list[int]], dict[int, dict[int, dict]]],
     load_line_histories: Callable[[list[dict]], dict],
+    load_entry_page: Callable[[int], tuple[list[dict], int]] | None = None,
 ) -> dict:
     bounded_limit = max(1, min(limit, 250))
     bounded_entry_limit = max(1, min(entry_limit, 100))
     all_bets = load_bets()
-    settled_entries = [entry for entry in load_entries() if entry.get("status") == "Settled"]
-    displayed_entries = settled_entries[:bounded_entry_limit]
+    if load_entry_page is None:
+        settled_entries = [entry for entry in load_entries() if entry.get("status") == "Settled"]
+        displayed_entries, total = settled_entries[:bounded_entry_limit], len(settled_entries)
+    else:
+        displayed_entries, total = load_entry_page(bounded_entry_limit)
     evidence = load_settlement_evidence([int(entry["id"]) for entry in displayed_entries if entry.get("id")])
     histories = load_line_histories([
         prop
@@ -785,7 +789,7 @@ def bets_payload(
         "entries": all_entries,
         "summary": {
             "saved_bets": len(all_bets),
-            "completed_entries": len(settled_entries),
+            "completed_entries": total,
             "displayed_bets": min(len(all_bets), bounded_limit),
             "displayed_entries": len(all_entries),
         },

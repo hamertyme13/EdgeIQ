@@ -1,6 +1,22 @@
 import pytest
 
+from analytics.correlation import estimate_correlation_matrix
 from analytics.pickem_payouts import payout_analysis, payout_schedule, settlement_return_multiplier
+
+
+def test_cross_game_payout_ignores_pooled_correlation(monkeypatch):
+    monkeypatch.setattr("analytics.correlation.empirical_pair_correlation",
+                        lambda *args: {"correlation": 0.345, "samples": 184})
+    first = dict(game="GSW@HOU", team="HOU", sport="NBA", stat="Points", direction="Over")
+    second = dict(game="NOP@CHI", team="NOP", sport="NBA", stat="Assists", direction="Over")
+    matrix = estimate_correlation_matrix([first, second])
+    assert matrix[0][1] == 0
+    result = payout_analysis([0.55, 0.285 / 0.55], "PrizePicks", exact_schedule={"2": 3},
+                             correlation_matrix=matrix)
+    assert result["all_hit_probability"] == 28.5
+    assert result["expected_value"] == -14.5
+    assert estimate_correlation_matrix([first, {**second, "game": ""}])[0][1] == 0
+    assert estimate_correlation_matrix([first, {**second, "game": "HOU@GSW"}])[0][1] > 0
 
 
 def test_draftkings_pick6_uses_user_entered_multiplier_without_claiming_official_schedule() -> None:

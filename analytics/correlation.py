@@ -92,6 +92,9 @@ def _pair_correlation(first, second) -> float:
     first_game = canonical_matchup_key(_value(first, "game"))
     second_game = canonical_matchup_key(_value(second, "game"))
     same_game = bool(first_game and first_game == second_game)
+    # A pooled stat pairing is not evidence that two separate games move together.
+    if not same_game:
+        return 0.0
     same_team = bool(_team(first) and _team(first) == _team(second))
     first_stat = _stat(first).lower()
     second_stat = _stat(second).lower()

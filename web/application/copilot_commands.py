@@ -13,6 +13,37 @@ from web.schemas import CopilotQueryPayload
 
 SPORTS = ("WNBA", "NCAAF", "NCAAM", "NCAAW", "NFL", "NBA", "MLB", "NHL", "MLS", "EPL", "UCL", "CS2")
 
+_ACTION_REQUESTS = (
+    re.compile(r"\b(?:run|execute)\s+(?:sql|select|delete|drop|update|insert)\b", re.I),
+    re.compile(r"\b(?:refresh|sync|update)\s+(?:prizepicks|underdog|sleeper|providers?|the\s+cache)\b", re.I),
+    re.compile(r"\b(?:fetch|open|visit|request)\s+https?://", re.I),
+    re.compile(r"\b(?:place|submit|save)\s+(?:(?:a|an|my|the)\s+)?(?:paid|real|bet|entry|wager)\b", re.I),
+)
+
+
+def disallowed_action_request(question: str) -> bool:
+    return any(pattern.search(question) for pattern in _ACTION_REQUESTS)
+
+
+def explicit_market_filters(question: str) -> dict:
+    question = question.casefold()
+    filters: dict = {}
+    threshold = r"(?:above|over|at least)\s+(\d+(?:\.\d+)?)\s*(?:%|percent\b)"
+    probabilities = list(re.finditer(threshold, question))
+    if len(probabilities) == 1 and float(probabilities[0][1]) <= 100:
+        key = "min_calibrated_probability" if re.search(r"\bcalibrated\b(?!\s+samples?\b)", question) else "min_probability"
+        filters[key] = float(probabilities[0][1])
+    samples = re.search(r"(?:at least|over|above)\s+(\d+)\s+(?:calibrated\s+)?samples?\b", question)
+    if samples and int(samples[1]) <= 5000:
+        filters["min_samples"] = int(samples[1])
+    fragility = re.search(r"\b(low|moderate|high)[\s-]+fragility\b", question)
+    if fragility:
+        filters["fragility"] = fragility[1]
+    freshness = re.search(r"\b(fresh|aging|stale|expired)\s+(?:(?:" + "|".join(s.casefold() for s in SPORTS) + r")\s+)?(?:props|offers|recommendations)\b", question)
+    if freshness:
+        filters["freshness"] = freshness[1]
+    return filters
+
 
 @dataclass(frozen=True)
 class QueryPlan:
@@ -31,6 +62,9 @@ class QueryPlan:
 
 def plan_command(payload: CopilotQueryPayload) -> QueryPlan | None:
     question = payload.question.casefold()
+    if disallowed_action_request(question):
+        return None
+    filters = explicit_market_filters(question)
     sport = next((name for name in SPORTS if re.search(rf"\b{name.casefold()}\b", question)), None)
     if not sport and payload.sport != "All Sports":
         sport = payload.sport
@@ -43,10 +77,12 @@ def plan_command(payload: CopilotQueryPayload) -> QueryPlan | None:
     elif (any(term in question for term in ("today", "current", "tonight"))
           and any(term in question for term in ("model record", "model track record", "how trustworthy", "model performance"))) or "model track record" in question or "model validation" in question:
         intent = "model_track_record"
-    elif any(term in question for term in ("most correlated risk", "concentration risk", "which open entries", "shared-leg risk")):
+    elif any(term in question for term in ("most correlated risk", "concentration risk", "which open entries", "shared-leg risk", "portfolio most concentrated", "pending entries share")):
         intent = "portfolio_risk"
     elif any(term in question for term in ("changed the most", "since noon", "pick fall from", "recommendation timeline")):
         intent = "timeline" if payload.player.strip() or "pick fall from" in question else "slate_changes"
+    elif filters and re.search(r"\b(?:show|find|list)\b.*\b(?:props|offers|recommendations)\b", question):
+        intent = "market_filter"
     elif any(term in question for term in ("stale evidence", "low fragility", "strongest counterargument")):
         intent = "evidence_review"
     elif any(term in question for term in ("props above", "recommendations above", "model probability with", "calibrated samples")):
@@ -59,12 +95,9 @@ def plan_command(payload: CopilotQueryPayload) -> QueryPlan | None:
         intent = "market_disagreement"
     if not intent:
         return None
-    probability_match = re.search(r"(?:above|over|at least)\s+(\d+(?:\.\d+)?)\s*%", question)
-    samples_match = re.search(r"(?:at least|over|above)\s+(\d+)\s+(?:calibrated\s+)?samples?", question)
     return QueryPlan(
         intent=intent, sport=sport,
-        min_probability=min(100.0, float(probability_match.group(1))) if probability_match else None,
-        min_samples=min(5000, int(samples_match.group(1))) if samples_match else None,
+        **(filters if intent == "market_filter" else {}),
         player=payload.player.strip(), stat=payload.stat.strip(),
         evidence_filter=("weakest" if "weakest historical" in question else
                          "stale" if "stale evidence" in question else
@@ -189,7 +222,23 @@ def run_command(
     missing = ["Only the cached briefing's top opportunities were searched; refresh the briefing for newer offers."]
     if plan.min_samples is not None:
         missing.append("Sample filters use the matching calibration segment count, not the broader fallback count.")
-    return _result(plan.intent, lines, "briefing-snapshot", "Cached daily briefing snapshot", missing=missing)
+    result = _result(plan.intent, lines, "briefing-snapshot", "Cached daily briefing snapshot", missing=missing)
+    if plan.intent == "market_filter":
+        applied = [platform, plan.sport or "All sports"]
+        if plan.min_probability is not None:
+            applied.append(f"model probability at least {plan.min_probability:g}%")
+        if plan.min_calibrated_probability is not None:
+            applied.append(f"calibrated probability at least {plan.min_calibrated_probability:g}%")
+        if plan.min_samples is not None:
+            applied.append(f"at least {plan.min_samples} calibration samples")
+        if plan.max_abs_line_move is not None:
+            applied.append(f"line movement at most {plan.max_abs_line_move:g} points")
+        if plan.freshness:
+            applied.append(f"{plan.freshness} evidence")
+        if plan.fragility:
+            applied.append(f"{plan.fragility} fragility")
+        result["response"]["recommendation"] = "Applied filters: " + " · ".join(applied)
+    return result
 
 
 def _matches_evidence_request(row: dict, plan: QueryPlan) -> bool:

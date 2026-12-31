@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SimLab | EdgeIQ</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261122-panel-layout">
+  <link rel="stylesheet" href="/static/simlab.css?v=20261228-quote-preview">
+  <script src="/static/js/simlab.js?v=20261228-quote-preview" defer></script>
+</head>
+<body class="simlab-page">
+  <main>
+    <header><a href="/">EdgeIQ</a><h1>SimLab</h1><span>Research only</span></header>
+    <section id="line-comparison" hidden aria-labelledby="line-heading">
+      <h2 id="line-heading">Line comparison</h2>
+      <p id="line-context"></p>
+      <p id="power-quote-note" hidden>PrizePicks does not supply a payout for each prop here. Enter the displayed total Power payout for the same card with only this line changed. Break-even is the chance the entire card must win, not the chance of one prop hitting. The comparison assumes independent legs, no pushes or refunds, and an all-hit payout. Quotes are not saved.</p>
+      <div id="line-results" class="simlab-metrics"></div>
+      <p id="line-note"></p>
+      <details><summary>Verified game results</summary><ol id="line-games"></ol></details>
+      <button type="button" id="return-research" class="secondary">Back to Research</button>
+    </section>
+    <section aria-labelledby="simulation-heading">
+      <h2 id="simulation-heading">Distribution Simulator</h2>
+      <form id="simulation-form">
+        <label>Distribution <select name="distribution">
+          <option value="empirical">Empirical</option><option value="normal">Normal</option>
+          <option value="poisson">Poisson</option>
+        </select></label>
+        <label><span id="parameter-label">Observed values</span>
+          <input name="parameters" required value="15, 18, 20, 21, 24" maxlength="90000">
+        </label>
+        <label>Line <input name="line" type="number" step="any" required value="19.5"></label>
+        <label>Draws <input name="iterations" type="number" min="1" max="100000" required value="10000"></label>
+        <label>Seed <input name="seed" type="number" min="0" max="9007199254740991" required value="42"></label>
+        <button type="submit">Run Simulation</button>
+      </form>
+      <p id="simulation-status" role="status"></p>
+      <dl id="simulation-results" class="simlab-metrics"></dl>
+    </section>
+    <section aria-labelledby="validation-heading">
+      <h2 id="validation-heading">NBA Validation</h2>
+      <label>Score report <input id="report-file" type="file" accept=".json,application/json"></label>
+      <p id="report-status" role="status"></p>
+      <div id="report-results"></div>
+    </section>
+  </main>
+</body>
+</html>

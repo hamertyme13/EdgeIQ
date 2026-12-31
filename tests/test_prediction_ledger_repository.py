@@ -8,7 +8,35 @@ from repository.repositories.entry_repository import EntryRepository
 from repository.repositories.prediction_ledger_repository import PredictionLedgerRepository
 
 
-def test_saved_entry_records_versioned_prediction_and_appends_outcome() -> None:
+def test_first_verified_time_survives_regrades(monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from repository.repositories import prediction_ledger_repository as ledger
+
+    record = SimpleNamespace(settled_at=None)
+    session = SimpleNamespace(query=lambda _: SimpleNamespace(
+        filter_by=lambda **kw: SimpleNamespace(first=lambda: record)))
+    first = datetime(2026, 12, 25, 23)
+    monkeypatch.setattr(ledger, "utc_now", lambda: first)
+    prop = SimpleNamespace(id=1, final_source="unmatched", final_result="Unknown", actual=None)
+    PredictionLedgerRepository.settle(session, prop)
+    assert record.settled_at is None
+    prop.final_source, prop.final_result, prop.actual = "espn", "Win", 12
+    PredictionLedgerRepository.settle(session, prop)
+    assert record.settled_at == first
+    monkeypatch.setattr(ledger, "utc_now", lambda: datetime(2026, 12, 27))
+    prop.final_result, prop.actual = "Loss", 8
+    PredictionLedgerRepository.settle(session, prop)
+    assert record.settled_at == first
+    assert (record.outcome, record.actual) == ("Loss", 8)
+
+
+def test_saved_entry_records_versioned_prediction_and_appends_outcome(monkeypatch) -> None:
+    from datetime import datetime
+
+    from repository.repositories import prediction_ledger_repository as ledger
+
     prop = Prop(
         player=Player("Ledger Player", "AAA", "WNBA"),
         stat=StatType.POINTS,
@@ -37,6 +65,8 @@ def test_saved_entry_records_versioned_prediction_and_appends_outcome() -> None:
     assert before[0]["model_version"] == "test-model-v1"
     assert before[0]["result"] == ""
 
+    first = datetime(2026, 12, 25, 23)
+    monkeypatch.setattr(ledger, "utc_now", lambda: first)
     EntryRepository.settle(
         entry_id,
         "Win",
@@ -48,6 +78,16 @@ def test_saved_entry_records_versioned_prediction_and_appends_outcome() -> None:
     assert after[0]["probability"] == 61.0
     assert after[0]["result"] == "Win"
     assert after[0]["actual"] == 24.0
+    assert after[0]["settled_at"] == first
+    monkeypatch.setattr(ledger, "utc_now", lambda: datetime(2026, 12, 27))
+    EntryRepository.settle(
+        entry_id, "Loss", correction_reason="Corrected ESPN box score",
+        leg_results=[{"actual": 18.0, "result": "Loss", "source": "espn", "status": "played"}],
+    )
+    corrected = [row for row in PredictionLedgerRepository.evidence_rows() if row["entry_id"] == entry_id]
+    assert len(corrected) == 1
+    assert corrected[0]["settled_at"] == first
+    assert (corrected[0]["result"], corrected[0]["actual"]) == ("Loss", 18.0)
 
 
 def test_nba_points_minutes_shadow_remains_locked_after_settlement() -> None:
