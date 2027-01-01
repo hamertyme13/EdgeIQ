@@ -84,7 +84,7 @@ def test_partial_verified_loss_stores_only_real_legs_and_audit_basis(monkeypatch
     entry = _entry()
     legs = _legs(entry)
     calls = {}
-    monkeypatch.setattr(web_app, "_evaluate_entry_result", lambda *_: {
+    monkeypatch.setattr(web_app, "_evaluate_entry_result", lambda *_, finals=None: {
         "settled": True, "result": "Loss", "source": "actual_provider",
         "partial_verified_loss": True, "message": "Verified past-due loss",
         "legs": legs, "dnp_legs": 0,
