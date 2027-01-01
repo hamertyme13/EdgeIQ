@@ -378,7 +378,7 @@ def test_local_settlement_sweep_requires_every_verified_final_and_checks_persist
     monkeypatch.setattr(web_app, "_confirmed_final_stat_for_entry", lambda prop, entry: (
         {"actual": 12, "status": "played", "source": "espn"} if prop["valid"] else None
     ))
-    monkeypatch.setattr(web_app, "_check_entry_result", lambda entry, allow_estimates: (
+    monkeypatch.setattr(web_app, "_check_entry_result", lambda entry, allow_estimates, **kwargs: (
         calls.append((entry["id"], allow_estimates)) or {"settled": True}
     ))
     monkeypatch.setattr(web_app.EntryRepository, "get_by_id", lambda entry_id: {

@@ -756,17 +756,32 @@ def _local_settlement_sweep() -> list[int]:
         return _settle_ready_pending_cards(EntryRepository.pending())
 
 
+def _settlement_finals(entry: dict, cache: dict) -> list:
+    from data.providers.nba_dnp import confirmed_dnp
+
+    finals = []
+    for leg in entry["props"]:
+        final = _confirmed_final_stat_for_entry(leg, entry)
+        if (final is None and leg.get("sport") == "NBA"
+                and not _settlement_offer_schedule_conflict(leg)
+                and _supports_automatic_final_stat(leg)):
+            final = confirmed_dnp(leg, cache)
+        finals.append(final)
+    return finals
+
+
 def _settle_ready_pending_cards(entries: list[dict]) -> list[int]:
+    cache = {}
     settled = []
     for entry in entries:
         legs = entry.get("props") or []
         if not legs:
             continue
-        finals = [_confirmed_final_stat_for_entry(leg, entry) for leg in legs]
+        finals = _settlement_finals(entry, cache)
         if not all(final and final.get("source") not in {"projection_estimate", "unmatched", "file", "", None}
                    and (final.get("actual") is not None or final.get("status") == "dnp") for final in finals):
             continue
-        result = _check_entry_result(entry, allow_estimates=False)
+        result = _check_entry_result(entry, allow_estimates=False, finals=finals)
         if result["settled"]:
             saved = EntryRepository.get_by_id(entry["id"])
             if saved and saved.get("status") == "Settled":
@@ -1125,7 +1140,10 @@ def _auto_check_pending_entries_locked(allow_estimates: bool = False, refresh_pr
     refresh["eligible_entries"] = len(refresh_entries)
     refresh["deferred_entries"] = max(0, len(pending_entries) + len(recent_settled) - len(refresh_entries))
     retry_result = _backfill_settled_entry_leg_results(recent_settled, unresolved_only=True)
-    checks = [_check_entry_result(entry, allow_estimates) for entry in pending_entries]
+    cache = {}
+    checks = [_check_entry_result(entry, allow_estimates,
+                                  finals=_settlement_finals(entry, cache) if refresh_providers else None)
+              for entry in pending_entries]
     settled = [check for check in checks if check["settled"]]
     excluded_expired = _exclude_expired_unresolved_paper_entries(EntryRepository.pending())
     return {
@@ -1502,7 +1520,7 @@ def _recheck_entry_results(entries: list[dict], allow_estimates: bool = False) -
             entry["id"],
             evaluation["result"],
             dnp_legs=evaluation["dnp_legs"],
-            dnp_mode=_dnp_mode(),
+            dnp_mode=_settlement_dnp_mode(entry, evaluation),
             leg_results=evaluation["legs"],
         )
         stored_result = stored.get("result", evaluation["result"]) if isinstance(stored, dict) else evaluation["result"]
@@ -1621,6 +1639,8 @@ def _record_settlement_audit(
                 "line": prop.get("line"),
                 "direction": prop.get("direction", "Over"),
                 "final_status": final_status,
+                "source_url": (final_stat or {}).get("source_url"),
+                "espn_event_id": (final_stat or {}).get("espn_event_id"),
                 "provider_plan": provider_plan,
                 "sport": prop.get("sport", ""),
                 "game_time": prop.get("game_time", ""),
@@ -10521,8 +10541,14 @@ def _count_values(values) -> dict[str, int]:
     return counts
 
 
-def _check_entry_result(entry: dict, allow_estimates: bool) -> dict:
-    evaluation = _evaluate_entry_result(entry, allow_estimates)
+def _settlement_dnp_mode(entry: dict, evaluation: dict) -> str:
+    if entry.get("platform") == "PrizePicks" and evaluation["dnp_legs"]:
+        return "reduce"
+    return _dnp_mode()
+
+
+def _check_entry_result(entry: dict, allow_estimates: bool, *, finals=None) -> dict:
+    evaluation = _evaluate_entry_result(entry, allow_estimates, finals=finals)
     if not evaluation["settled"]:
         EntryRepository.store_partial_leg_results(entry["id"], evaluation["legs"])
         return evaluation
@@ -10534,19 +10560,20 @@ def _check_entry_result(entry: dict, allow_estimates: bool) -> dict:
         )
         ResearchEvidenceRepository.record_outcome({**entry, "props": evaluation["legs"]})
         return evaluation
-    EntryRepository.settle(entry["id"], evaluation["result"], dnp_legs=evaluation["dnp_legs"], dnp_mode=_dnp_mode(), leg_results=evaluation["legs"])
+    mode = _settlement_dnp_mode(entry, evaluation)
+    EntryRepository.settle(entry["id"], evaluation["result"], dnp_legs=evaluation["dnp_legs"], dnp_mode=mode, leg_results=evaluation["legs"])
     ResearchEvidenceRepository.record_outcome({**entry, "props": evaluation["legs"]})
     return evaluation
 
 
-def _evaluate_entry_result(entry: dict, allow_estimates: bool) -> dict:
+def _evaluate_entry_result(entry: dict, allow_estimates: bool, *, finals=None) -> dict:
     legs = []
     unknown = False
     source = "actual_provider"
     dnp_legs = 0
 
-    for prop in entry["props"]:
-        final_stat = _confirmed_final_stat_for_entry(prop, entry)
+    for index, prop in enumerate(entry["props"]):
+        final_stat = finals[index] if finals is not None else _confirmed_final_stat_for_entry(prop, entry)
         actual = final_stat.get("actual") if final_stat else None
         status = final_stat.get("status") if final_stat else ""
         leg_source = str(final_stat.get("source") if final_stat else "").strip() or "unmatched"
@@ -10874,6 +10901,11 @@ def _confirmed_final_stat_for_entry(prop: dict, entry: dict) -> dict | None:
         return find_game_outcome(prop)
     final_stat = _usable_final_stat_for_entry(prop, entry)
     if final_stat is None:
+        if (prop.get("sport") == "NBA" and prop.get("final_source") == "nba_injury_report"
+                and prop.get("final_status") == "dnp" and prop.get("final_result") == "DNP"
+                and prop.get("actual") is None and not _settlement_offer_schedule_conflict(prop)):
+            return {"status": "dnp", "actual": None, "source": "nba_injury_report",
+                    "player": prop.get("player"), "game": prop.get("game")}
         return None
     if str(final_stat.get("status") or "").strip().lower() not in {"played", "dnp"}:
         return None

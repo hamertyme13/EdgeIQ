@@ -4,8 +4,8 @@ import re
 import unicodedata
 
 _LEAGUE_TEAM_ALIASES = {
-    "NCAAM": {"CLMB": "COLU"},
-    "NCAAF": {"TARL": "TAR"},
+    "NCAAM": {"CLMB": "COLU", "COOK": "BCU"},
+    "NCAAF": {"TARL": "TAR", "SCAR": "SC"},
     "NFL": {"LA": "LAR", "JAC": "JAX"},
 }
 

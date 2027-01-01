@@ -20,6 +20,8 @@ from repository.repositories.player_identity_repository import PlayerIdentityRep
         ("NCAAF", "CJ Bailey", "NCST", "Passing Yards", "NCST @ STAN", "NCSU@STAN", "2026-10-23T23:00:00Z", 256),
         ("NCAAF", "John Mateer", "OKLA", "Passing Yards", "OKLA @ FLA", "OU@FLA", "2026-11-07T19:45:00-05:00", 207),
         ("NCAAM", "Tounde Yessoufou", "SJU", "Rebounds", "CLMB @ SJU", "COLU@SJU", "2026-12-01T18:30:00-05:00", 4),
+        ("NCAAM", "MJ Collins Jr.", "CIN", "Points + Assists", "COOK @ CIN", "BCU@CIN", "2026-12-29T17:00:00-05:00", 14),
+        ("NCAAF", "TJ Engleman Jr.", "ECU", "Rushing Yards", "ECU @ SCAR", "ECU@SC", "2026-12-29T14:00:00-05:00", 96),
     ],
 )
 def test_settlement_matches_provider_and_final_team_abbreviations(
