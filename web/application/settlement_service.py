@@ -6,6 +6,7 @@ from collections.abc import Callable
 from repository.repositories.entry_repository import EntryRepository
 from repository.repositories.research_evidence_repository import ResearchEvidenceRepository
 from repository.repositories.settings_repository import SettingsRepository
+from repository.repositories.settlement_audit_repository import SettlementAuditRepository
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,25 @@ def entry_progress_payload(
         serialize_progress(entry, include_market_detail=market_detail)
         for entry in pending
     ]
+    audits = SettlementAuditRepository.latest_by_entry_ids([entry["id"] for entry in entries])
+    for entry in entries:
+        for leg in entry.get("legs", []):
+            attempt = audits.get(entry["id"], {}).get(leg.get("entry_prop_id"), {})
+            leg["last_checked_at"] = attempt.get("attempted_at", "")
+            if leg.get("timeline_status") == "final":
+                continue
+            retry = attempt.get("retry_state") or {}
+            leg["next_retry_at"] = attempt.get("next_retry_at", "") if retry.get("active") else ""
+            leg["retry_state"] = retry
+            if attempt.get("status") in {"waiting", "blocked"} and leg.get("timeline_status") not in {"live", "scheduled"}:
+                leg["settlement_note"] = leg.get("settlement_note") or attempt.get("blocking_reason", "")
+            if not leg.get("settlement_note"):
+                leg["settlement_note"] = {
+                    "time_unknown": "The game start time is missing. Confirm the matchup and start time.",
+                    "final_pending": "No verified final stat matched this player, game and market yet.",
+                    "awaiting_live": "Waiting for the first live stat update.",
+                    "live": "Live stats are provisional. Settlement requires a verified final.",
+                }.get(leg.get("timeline_status", ""), "")
     overdue_legs = [
         {
             "entry_id": entry["id"],

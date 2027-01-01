@@ -6,8 +6,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from analytics.pickem_payouts import PayoutConfirmationRequired
 from repository.repositories.product_experience_repository import ProductExperienceRepository
 from web.schemas import FinalStatsPayload, SettlePayload
+from web.schemas.entries import RevisedPayoutPayload
 
 router = APIRouter(tags=["settlement"])
 
@@ -29,6 +31,7 @@ class SettlementDependencies:
     archive_final_stats: Callable[[int, bool], dict]
     classify_default_wagers: Callable[[], dict]
     import_final_stats: Callable[[FinalStatsPayload], dict]
+    confirm_revised_payout: Callable[[int, RevisedPayoutPayload], dict] | None = None
 
 
 _deps_store: list[SettlementDependencies] = []
@@ -79,10 +82,24 @@ def entry_progress(
     return _deps.entry_progress(auto_check, refresh_providers, market_detail)
 
 
+@router.post("/api/entries/{entry_id}/revised-payout")
+def confirm_revised_payout(entry_id: int, payload: RevisedPayoutPayload, deps: DepsSettlement = None) -> dict:  # type: ignore[assignment]
+    _deps = deps if isinstance(deps, SettlementDependencies) else get_deps()
+    if _deps.confirm_revised_payout is None:
+        raise HTTPException(status_code=503, detail="Payout confirmation is unavailable.")
+    try:
+        return _deps.confirm_revised_payout(entry_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/api/entries/{entry_id}/settle")
 def settle_entry(entry_id: int, payload: SettlePayload, deps: DepsSettlement = None) -> dict:  # type: ignore[assignment]
     _deps = deps if isinstance(deps, SettlementDependencies) else get_deps()
-    result = _deps.settle_entry(entry_id, payload)
+    try:
+        result = _deps.settle_entry(entry_id, payload)
+    except PayoutConfirmationRequired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     ProductExperienceRepository.record_event(
         "entry_settled",
         "entry",

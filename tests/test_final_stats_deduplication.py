@@ -48,6 +48,7 @@ def test_settlement_matches_provider_and_final_team_abbreviations(
         ("NFL", "LA", "LAR", "LA @ SF", "LAR@SF"),
         ("NFL", "JAC", "JAX", "PIT @ JAC", "PIT@JAX"),
         ("NCAAF", "TARL", "TAR", "SDAK @ TARL", "SDAK@TAR"),
+        ("NCAAM", "BUT", "BTLR", "CONN @ BUT", "CONN@BTLR"),
     ],
 )
 def test_settlement_normalizes_both_player_team_and_matchup(

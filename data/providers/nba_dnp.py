@@ -20,6 +20,14 @@ def _team(code):
             "WSH": "WAS"}.get(code, code)
 
 
+def _event_game(event):
+    competitors = (event.get("competitions") or [{}])[0].get("competitors", [])
+    sides = {c["homeAway"]: _team(c["team"]["abbreviation"]) for c in competitors}
+    if len(competitors) != 2 or set(sides) != {"away", "home"}:
+        return ""
+    return f"{sides['away']}@{sides['home']}"
+
+
 def _report(start, cache):
     for minutes in (15, 30, 45, 60):
         stamp = start - timedelta(minutes=minutes)
@@ -43,7 +51,7 @@ def _listed_out(report, start, game, team_name, player, opponent):
     if len(blocks) != 2:
         return False
     block = re.split(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2} \(ET\) [A-Z]+@", blocks[1])[0]
-    if block.count(team_name) != 1:
+    if block.count(team_name) != 1 or block.count(opponent) > 1:
         return False
     roster = block.split(team_name, 1)[1].split(opponent, 1)[0]
     first, _, last = player.rpartition(" ")
@@ -68,11 +76,13 @@ def confirmed_dnp(prop, cache):
         key = start.date()
         if key not in cache:
             cache[key] = espn._scoreboard(path, key)
-        for event in cache[key]["events"]:
-            if not event["status"]["type"]["completed"]:
-                continue
-            if datetime.fromisoformat(event["date"].replace("Z", "+00:00")) != start:
-                continue
+        matches = [event for event in cache[key]["events"]
+                   if event["status"]["type"]["completed"]
+                   and datetime.fromisoformat(event["date"].replace("Z", "+00:00")) == start
+                   and _event_game(event) == game]
+        if len(matches) != 1:
+            return None
+        for event in matches:
             event_id = str(event["id"])
             if event_id not in cache:
                 cache[event_id] = espn._summary(path, event_id, cache_variant="final")
@@ -86,6 +96,19 @@ def confirmed_dnp(prop, cache):
                 players = group["statistics"][0]["athletes"]
                 if len(players) < 5 or any(same_person(p["athlete"]["displayName"], prop["player"])
                                            for p in players):
+                    return None
+                # A truncated roster can omit a player who actually appeared.
+                stats = group["statistics"][0]
+                minutes = (stats.get("labels") or []).index("MIN")
+                total = 0
+                for row in players:
+                    if row.get("didNotPlay"):
+                        continue
+                    value = str(row["stats"][minutes])
+                    whole, _, seconds = value.partition(":")
+                    total += int(whole) * 60 + int(seconds or 0)
+                period = event["status"]["period"]
+                if period < 4 or abs(total - (240 + 25 * (period - 4)) * 60) > 600:
                     return None
             names = {_team(g["team"]["abbreviation"]): g["team"]["displayName"] for g in groups}
             opponent = next(value for code, value in names.items() if code != team)

@@ -11,7 +11,7 @@
     <link rel="manifest" href="/static/manifest.webmanifest" />
     <link rel="icon" href="/static/edgeiq-icon.png" />
     <link rel="apple-touch-icon" href="/static/edgeiq-icon.png" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261228-card-review" onerror="this.onerror=null;this.href='styles.css';" />
+    <link rel="stylesheet" href="/static/styles.css?v=20270101-track-payout" onerror="this.onerror=null;this.href='styles.css';" />
   </head>
   <body>
     <div class="app-shell">
@@ -617,6 +617,14 @@
             <button class="workspace-tab" type="button" data-entry-mode="track">Track</button>
           </div>
           <div class="entries-mode-layout">
+            <section class="panel" id="track-progress" data-entry-track-only hidden>
+              <div class="suggestion-top">
+                <h2>Active entries</h2>
+                <button type="button" id="track-refresh" class="secondary">Refresh progress</button>
+              </div>
+              <p class="subtle" id="track-progress-status" role="status">Loading progress…</p>
+              <div class="suggestion-list" id="track-progress-list"></div>
+            </section>
             <div class="stack" data-entry-mode-section="build">
               <details class="panel tool-group">
                 <summary>
@@ -2170,7 +2178,7 @@
       <section id="prop-evidence-history" aria-live="polite"></section>
       <button id="prop-evidence-details" class="secondary" type="button" hidden>Recommendation details</button>
     </dialog>
-    <script src="/static/app.js?v=20261230-quote-grade"></script>
+    <script src="/static/app.js?v=20270101-track-payout"></script>
     <script>
       if (!window.EdgeIQLoaded) {
         document.write('<script src="app.js"><\/script>');

@@ -96,12 +96,12 @@ def test_flex_settlement_prefers_saved_exact_payout_over_generic_schedule():
 
 
 def test_flex_settlement_does_not_apply_original_exact_table_after_void():
-    multiplier = settlement_return_multiplier(
-        "PrizePicks", "flex",
-        [{"result": "Win"}, {"result": "Win"}, {"result": "DNP"}],
-        exact_schedule={"3": 5.0, "2": 1.5},
-    )
-    assert multiplier == 2.0
+    with pytest.raises(ValueError, match="Payout needs confirmation"):
+        settlement_return_multiplier(
+            "PrizePicks", "flex",
+            [{"result": "Win"}, {"result": "Win"}, {"result": "DNP"}],
+            exact_schedule={"3": 5.0, "2": 1.5},
+        )
 
 
 def test_standard_settlement_rejects_unresolved_leg():

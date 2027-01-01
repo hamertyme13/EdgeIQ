@@ -23,13 +23,18 @@ _UNDERDOG_FLEX = {
 }
 
 
+class PayoutConfirmationRequired(ValueError):
+    def __init__(self) -> None:
+        super().__init__("Payout needs confirmation. The revised payout is not verified. Check the sportsbook.")
+
+
 def payout_schedule(platform: object, payout_type: object, leg_count: int) -> dict[int, float]:
-    platform_key = str(platform or "PrizePicks").strip().lower()
+    platform_key = str(platform or "").strip().lower()
     format_key = normalize_payout_type(payout_type)
     legs = int(leg_count or 0)
-    if "draftkings" in platform_key or "pick6" in platform_key:
+    if platform_key not in {"prizepicks", "underdog"}:
         return {}
-    if "underdog" in platform_key:
+    if platform_key == "underdog":
         if format_key == "flex":
             return dict(_UNDERDOG_FLEX.get(legs, {}))
         multiplier = _UNDERDOG_STANDARD.get(legs)
@@ -116,6 +121,17 @@ def settlement_return_multiplier(
     if any(str(row.get("result") or "") not in {"Win", "Loss", "Push", "DNP"} for row in leg_results):
         raise ValueError("Every leg needs a final result before the payout can be calculated.")
     active = [row for row in leg_results if str(row.get("result") or "") not in {"DNP", "Push"}]
+    if len(active) != len(leg_results):
+        book = str(platform).strip().lower()
+        if book not in {"prizepicks", "underdog"}:
+            raise PayoutConfirmationRequired()
+        teams = [str(row.get("team") or "").strip().upper() for row in active]
+        if len(active) < 2 or (book == "prizepicks" and all(teams) and len(set(teams)) == 1):
+            return 1.0
+        power = normalize_payout_type(payout_type) == "standard" or (book == "prizepicks" and len(active) == 2)
+        if power and any(row["result"] == "Loss" for row in active):
+            return 0.0
+        raise PayoutConfirmationRequired()
     if len(active) < 2:
         return 1.0
     wins = sum(1 for row in active if row.get("result") == "Win")
@@ -129,7 +145,7 @@ def settlement_return_multiplier(
     if not schedule and displayed_multiplier not in (None, 0, "") and normalize_payout_type(payout_type) == "standard":
         schedule = {len(active): float(displayed_multiplier)}
     if not schedule:
-        raise ValueError("The payout for this entry format is not verified. Confirm the payout before settling the entry.")
+        raise PayoutConfirmationRequired()
     return round(float(schedule.get(wins, 0.0)), 4)
 
 
@@ -207,4 +223,4 @@ def _platform_label(value: object) -> str:
     text = str(value or "").strip().lower()
     if "draftkings" in text or "pick6" in text:
         return "DraftKings Pick6"
-    return "Underdog" if "underdog" in text else "PrizePicks"
+    return {"underdog": "Underdog", "prizepicks": "PrizePicks", "sleeper": "Sleeper"}.get(text, "Unknown")

@@ -1,4 +1,4 @@
-const CACHE_NAME = "edgeiq-shell-20261228-card-review";
+const CACHE_NAME = "edgeiq-shell-20270101-track-payout";
 const SHELL_ASSETS = [
   "/",
   "/static/index.html",

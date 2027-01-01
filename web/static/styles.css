@@ -5150,6 +5150,32 @@ tr:hover td {
   font-size: 0.82rem;
   line-height: 1.35;
 }
+.leg-update {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+#track-progress .progress-leg > * { min-width: 0; overflow-wrap: anywhere; }
+#track-progress .track-revised-payout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--border, #36534e);
+  border-radius: 8px;
+}
+#track-progress .track-revised-payout label { flex: 1 1 220px; min-width: 0; }
+#track-progress .track-revised-payout input { width: 100%; margin-top: 6px; }
+#track-progress .track-revised-payout output { flex: 1 1 210px; padding-block: 10px; }
+#track-progress .progress-leg { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 720px) {
+  #track-progress .progress-leg { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* Readability pass: keep dense analytics legible without forcing horizontal overflow. */
 body {

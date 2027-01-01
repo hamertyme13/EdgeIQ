@@ -12,7 +12,7 @@ from repository.models.entry_prop_model import EntryPropModel
 from repository.models.final_player_stat_model import FinalPlayerStatModel
 from repository.models.settlement_audit_model import SettlementAuditModel
 from utils.entity_normalization import canonical_matchup_key, canonical_person_key
-from utils.time import utc_now
+from utils.time import iso_utc, utc_now
 
 
 def _settled_entry_integrity(session) -> dict:
@@ -353,7 +353,7 @@ def _serialize(row: SettlementAuditModel) -> dict:
         "reason_code": row.reason_code,
         "message": row.message,
         "attempt_count": row.attempt_count,
-        "attempted_at": row.attempted_at.isoformat() if row.attempted_at else "",
+        "attempted_at": iso_utc(row.attempted_at),
         "match_confidence": confidence,
         "next_retry_at": next_retry.isoformat() if next_retry else "",
         "retry_state": {

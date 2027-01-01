@@ -640,10 +640,12 @@ function setupEntryModes() {
       section.hidden = mode === "build" ? sectionMode !== "build" : sectionMode !== "generate";
     });
     const generator = document.querySelector('[data-workspace="entry-generator"]');
-    const settlementHealth = document.querySelector("[data-entry-track-only]");
-    if (settlementHealth) settlementHealth.hidden = mode !== "track";
+    document.querySelectorAll("[data-entry-track-only]").forEach(element => { element.hidden = mode !== "track"; });
     if (mode === "generate") activateWorkspace(generator, "best", { load: false });
-    if (mode === "track") activateWorkspace(generator, "custom");
+    if (mode === "track") {
+      activateWorkspace(generator, "custom");
+      refreshTrackProgress();
+    }
     window.sessionStorage.setItem("edgeiq.entries.mode", mode);
   };
   tabs.forEach((tab) => tab.addEventListener("click", () => activate(tab.dataset.entryMode)));
@@ -4062,20 +4064,20 @@ function renderProgressLeg(leg) {
   return `
     <div class="progress-leg progress-leg-${leg.timeline_status || "pending"}">
       <div class="progress-leg-player">
-        <strong>${leg.player}</strong>
-        <span>${leg.team || leg.game || "Team TBD"}</span>
+        <strong>${escapeHtml(leg.player)}</strong>
+        <span>${escapeHtml(leg.team || leg.game || "Team TBD")}</span>
       </div>
       <span class="leg-matchup">
-        <span>${leg.game || leg.team || "Matchup TBD"}</span>
+        <span>${escapeHtml(leg.game || leg.team || "Matchup TBD")}</span>
         <span class="leg-time-chip">${formatGameTime(leg.game_time_label)}</span>
       </span>
       <span class="leg-pick">
         <span class="timeline-chip timeline-${leg.timeline_status || "pending"}">${leg.timeline_label || leg.status}</span>
-        <span>${directionBadge(leg.direction || "Over")} ${leg.stat}</span>
+        <span>${directionBadge(leg.direction || "Over")} ${escapeHtml(leg.stat)}</span>
         <strong>${leg.line}</strong>
       </span>
       <span class="leg-progress-cell">
-        <span class="leg-progress-copy">${leg.progress_text}</span>
+        <span class="leg-progress-copy">${escapeHtml(leg.progress_text)}</span>
         <span class="leg-meter ${hasLiveStat ? "has-live-stat" : ""}" aria-label="${leg.progress_label}">
           <span class="leg-meter-fill ${leg.status === "Win" ? "is-win" : leg.status === "Loss" ? "is-loss" : ""}" style="width:${progress}%"></span>
           <span class="leg-target-marker" aria-hidden="true"></span>
@@ -4087,6 +4089,11 @@ function renderProgressLeg(leg) {
         <span class="leg-result ${leg.status === "Loss" ? "danger-text" : ""}">${leg.status}</span>
       </span>
       ${leg.settlement_note ? `<span class="leg-settlement-note">${escapeHtml(leg.settlement_note)}</span>` : ""}
+      <div class="leg-update">
+        <span>Stat update: ${leg.stat_updated_at ? escapeHtml(formatDateTime(leg.stat_updated_at)) : "Not recorded"}</span>
+        <span>Last check: ${leg.last_checked_at ? escapeHtml(formatDateTime(leg.last_checked_at)) : "Not recorded"}</span>
+        ${leg.timeline_status === "final" ? "" : `<span>Next check: ${leg.retry_state?.stopped ? "Automatic retries stopped" : leg.retry_state?.due ? "Due now" : leg.next_retry_at ? escapeHtml(formatDateTime(leg.next_retry_at)) : "Not scheduled"}</span>`}
+      </div>
     </div>
   `;
 }
@@ -4106,6 +4113,59 @@ function renderProgressTimeGroups(entry) {
       </div>
     </div>
   `).join("");
+}
+
+async function refreshTrackProgress() {
+  const status = $("track-progress-status");
+  if (!status) return;
+  status.textContent = "Checking stored stats and settlement attempts…";
+  try {
+    await loadEntryProgress({marketDetail: false});
+  } catch {
+    status.textContent = "Progress unavailable. Refresh to retry.";
+  }
+}
+
+function attachRevisedPayout(card, entry) {
+  const form = document.createElement("form");
+  form.className = "track-revised-payout";
+  form.innerHTML = `
+    <label>Revised payout ($), including stake
+      <input type="number" inputmode="decimal" min="0" max="1000000" step="0.01" required placeholder="0.00">
+    </label>
+    <output aria-live="polite">Stake ${money(entry.wager)} · Enter the total returned</output>
+    <button type="submit" class="secondary" disabled>Confirm payout</button>`;
+  const input = form.querySelector("input");
+  const output = form.querySelector("output");
+  const button = form.querySelector("button");
+  const stake = Math.round(entry.wager * 100);
+  const preview = () => {
+    const cents = Math.round(Number(input.value) * 100);
+    button.disabled = !input.value || !input.validity.valid;
+    const net = cents - stake;
+    const result = net > 0 ? "Profit" : net < 0 ? "Loss" : "Break even";
+    output.textContent = button.disabled ? `Stake ${money(entry.wager)} · Enter the total returned`
+      : `Stake ${money(entry.wager)} · ${result} ${money(Math.abs(net) / 100)}`;
+    return cents;
+  };
+  input.addEventListener("input", preview);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const cents = preview();
+    if (button.disabled || !window.confirm(`Settle entry #${entry.id} with a total return of ${money(cents / 100)}? ${output.textContent}`)) return;
+    button.disabled = input.disabled = true;
+    try {
+      await api(`/api/entries/${entry.id}/revised-payout`, {
+        method: "POST", body: JSON.stringify({ return_cents: cents, revision: entry.payout_revision, confirm: true }),
+      });
+      output.textContent = "Payout saved. Refreshing Track…";
+      await Promise.allSettled([loadEntryProgress({ marketDetail: false }), loadPending(), loadDashboard(), loadPerformance()]);
+    } catch (error) {
+      output.textContent = humanErrorMessage(error, "Could not confirm the payout. Refresh Track and check the card.");
+      button.disabled = input.disabled = false;
+    }
+  });
+  card.querySelector(".suggestion-top").after(form);
 }
 
 async function loadEntryProgress(options = {}) {
@@ -4136,15 +4196,26 @@ async function loadEntryProgress(options = {}) {
     <div class="suggestion">
       <div class="suggestion-top">
         <span class="pill">#${entry.id}</span>
+        <strong>${escapeHtml(entry.platform)} · ${entry.entry_mode === "paper" ? "Paper" : "Paid"}</strong>
         <strong class="${entry.live_result === "Loss" ? "danger-text" : ""}">${entry.tracker_status || entry.live_result}</strong>
         <span class="pill">${formatGameTime(entry.next_game_time_label)}</span>
-        <span class="subtle">${entry.completed_legs}/${entry.total_legs} final · ${entry.source}</span>
+        <span class="subtle">${entry.completed_legs}/${entry.total_legs} final</span>
       </div>
       <p>Confidence ${pct(entry.average_confidence)} · Edge ${Number(entry.average_edge).toFixed(2)} · Projected ${entry.projected_result} · ${formatDateTime(entry.placed_at)}</p>
-      ${entry.settlement_sla?.overdue_legs ? `<p class="danger-text">${entry.settlement_sla.overdue_legs} leg${entry.settlement_sla.overdue_legs === 1 ? "" : "s"} exceeded the final-stat SLA. Use Recheck Final Stats.</p>` : ""}
+      ${entry.settlement_sla?.overdue_legs ? `<p class="danger-text">${entry.settlement_sla.overdue_legs} leg${entry.settlement_sla.overdue_legs === 1 ? "" : "s"} overdue for final stats.</p>` : ""}
       ${renderProgressTimeGroups(entry)}
     </div>
   `).join("") || `<div class="suggestion">No active placed entries.</div>`;
+  if ($("track-progress-list")) {
+    $("track-progress-list").innerHTML = $("entry-progress-list").innerHTML;
+    const cards = $("track-progress-list").children;
+    data.entries.forEach((entry, index) => {
+      if (entry.payout_revision && entry.entry_mode === "real" && entry.wager > 0) {
+        attachRevisedPayout(cards[index], entry);
+      }
+    });
+    $("track-progress-status").textContent = `${data.active} active entries · Checked ${formatDateTime(new Date().toISOString())}. Live stats are provisional.`;
+  }
   await loadSettlementHealth();
   if (data.auto_check && data.auto_check.settled) {
     Promise.allSettled([
@@ -8726,6 +8797,7 @@ function bindEvents() {
     $(id).addEventListener("change", loadTimingAlerts);
   });
   $("refresh-progress").addEventListener("click", () => withButtonBusy("refresh-progress", "Checking...", () => loadEntryProgress({ autoCheck: true, refreshProviders: true })));
+  $("track-refresh").addEventListener("click", () => withButtonBusy("track-refresh", "Checking...", refreshTrackProgress));
   $("sync-now").addEventListener("click", () => withButtonBusy("sync-now", "Syncing...", runSync));
   $("refresh-games").addEventListener("click", () => withButtonBusy("refresh-games", "Loading...", () => loadTrendingGames()));
   $("ask-ai-parlay").addEventListener("click", () => withButtonBusy("ask-ai-parlay", "Building…", askAiParlay));

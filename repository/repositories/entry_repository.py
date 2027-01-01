@@ -3,13 +3,14 @@ import math
 import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta, timezone
+from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from analytics.card_outcome_audit import audit_card_outcomes, standard_line_accuracy
-from analytics.pickem_payouts import payout_schedule, settlement_return_multiplier
+from analytics.pickem_payouts import PayoutConfirmationRequired, payout_schedule, settlement_return_multiplier
 from models.entry import Entry
 from models.stat_type import StatType
 from repository.database import SessionLocal, initialize_database
@@ -504,6 +505,19 @@ class EntryRepository:
             return EntryRepository._entry_dict(session, entry) if entry is not None else None
 
     @staticmethod
+    def payout_revision(entry: dict, legs: list[dict]) -> str:
+        # Bind a return to the original card and the specific finals it was quoted for.
+        fields = ("entry_prop_id", "player", "team", "game", "game_time", "stat", "line",
+                  "direction", "actual", "result", "final_status")
+        def value(leg: dict, key: str) -> object:
+            raw = leg.get(key)
+            return float(raw) if key in {"actual", "line"} and raw is not None else raw
+
+        snapshot = [entry["id"], entry["platform"], entry.get("entry_mode", "real"), float(entry.get("wager", 0)),
+                    entry.get("payout_type", "standard"), [[value(leg, k) for k in fields] for leg in legs]]
+        return sha256(json.dumps(snapshot, separators=(",", ":")).encode()).hexdigest()
+
+    @staticmethod
     def settle(
         entry_id: int,
         result: str,
@@ -512,13 +526,15 @@ class EntryRepository:
         leg_results: list[dict] | None = None,
         correction_reason: str = "",
         settlement_basis: str = "",
+        revised_return_cents: int | None = None,
+        payout_revision: str = "",
     ) -> dict:
         EntryRepository._ensure_schema()
         if result not in {"Win", "Loss", "Push", "DNP"}:
             raise ValueError("Entry result must be Win, Loss, Push, or DNP.")
 
         with SessionLocal() as session:
-            entry = session.get(EntryModel, entry_id)
+            entry = session.get(EntryModel, entry_id, with_for_update=True)
             if entry is None:
                 raise ValueError(f"Entry {entry_id} was not found.")
             was_settled = entry.status == "Settled"
@@ -528,6 +544,9 @@ class EntryRepository:
                 .count()
             )
             exact_schedule = None
+            if (not leg_results and dnp_legs and result == "Win" and leg_count - dnp_legs >= 2
+                    and dnp_mode != "refund"):
+                raise PayoutConfirmationRequired()
             if leg_results and len(leg_results) != leg_count:
                 raise ValueError("Every entry leg needs a final result before settlement.")
             if leg_results:
@@ -537,18 +556,53 @@ class EntryRepository:
                     payout_snapshot = {}
                 if payout_snapshot.get("source") in {"exact_offer_snapshot", "user_entered_payout"}:
                     exact_schedule = payout_snapshot.get("payouts") or None
-            result, profit = EntryRepository._settlement_profit(
-                result,
-                entry.wager or 0.0,
-                entry.multiplier or 1.0,
-                leg_count,
-                dnp_legs,
-                dnp_mode,
-                platform=entry.platform,
-                payout_type=getattr(entry, "payout_type", "standard") or "standard",
-                leg_results=leg_results,
-                exact_schedule=exact_schedule,
-            )
+            revised = None
+            if revised_return_cents is not None or (was_settled and leg_results):
+                current = EntryRepository._entry_dict(session, entry)
+                if not leg_results:
+                    raise ValueError("Every leg must be final before confirming the payout.")
+                revision = EntryRepository.payout_revision(current, leg_results)
+                if revised_return_cents is not None:
+                    if (entry.status != "Pending" or entry.entry_mode != "real" or not entry.wager
+                            or entry.wager <= 0 or revision != payout_revision):
+                        raise ValueError("This card changed. Refresh Track before confirming the payout.")
+                    if type(revised_return_cents) is not int or not 0 <= revised_return_cents <= 100_000_000:
+                        raise ValueError("Enter the total return in dollars and cents.")
+                    if not any(leg.get("result") in {"DNP", "Push"} for leg in leg_results):
+                        raise ValueError("This card does not need a revised payout.")
+                    revised = {"return_cents": revised_return_cents, "revision": revision,
+                               "confirmed_at": utc_now().isoformat(), "source": "user_confirmed_return"}
+                    correction_reason = "Confirmed revised sportsbook return in Track."
+                    settlement_basis = "user_confirmed_return"
+                else:
+                    try:
+                        prior = json.loads(entry.audit_snapshot or "{}").get("revised_payout")
+                    except (ValueError, TypeError, AttributeError):
+                        prior = None
+                    if (isinstance(prior, dict) and prior.get("revision") == revision
+                            and type(prior.get("return_cents")) is int and 0 <= prior["return_cents"] <= 100_000_000):
+                        revised = prior
+            try:
+                result, profit = EntryRepository._settlement_profit(
+                    result,
+                    entry.wager or 0.0,
+                    entry.multiplier or 1.0,
+                    leg_count,
+                    dnp_legs,
+                    dnp_mode,
+                    platform=entry.platform,
+                    payout_type=getattr(entry, "payout_type", "standard") or "standard",
+                    leg_results=leg_results,
+                    exact_schedule=exact_schedule,
+                )
+            except PayoutConfirmationRequired:
+                if revised is None:
+                    raise
+                profit = (revised["return_cents"] - round(entry.wager * 100)) / 100
+                result = "Win" if profit > 0 else "Loss" if profit < 0 else "Push"
+            else:
+                if revised_return_cents is not None:
+                    raise ValueError("This card already has a known result. Refresh Track.")
             if EntryRepository._normalize_entry_mode(getattr(entry, "entry_mode", "real")) == "paper":
                 profit = 0.0
 
@@ -567,6 +621,8 @@ class EntryRepository:
                 })
                 if settlement_basis:
                     audit["settlement_basis"] = settlement_basis
+                if revised_return_cents is not None:
+                    audit["revised_payout"] = revised
                 entry.audit_snapshot = json.dumps(audit)
 
             entry.status = "Settled"
@@ -1346,6 +1402,16 @@ class EntryRepository:
             raise ValueError("Every entry leg needs a verified final result before settlement.")
         if leg_results and len(leg_results) == leg_count and all(leg.get("result") == "Win" for leg in leg_results):
             result = "Win"
+        if leg_results and any(leg["result"] in {"DNP", "Push"} for leg in leg_results):
+            try:
+                returned = settlement_return_multiplier(platform, payout_type, leg_results)
+            except PayoutConfirmationRequired:
+                # A paper Power card can record an all-hit outcome without assigning a payout.
+                if (not wager and platform.strip().lower() == "prizepicks" and payout_type == "standard"
+                        and all(leg["result"] == "Win" for leg in leg_results if leg["result"] not in {"DNP", "Push"})):
+                    return "Win", 0.0
+                raise
+            return ("Push", 0.0) if returned == 1.0 else ("Loss", -wager)
         if payout_type == "flex" and leg_results:
             returned = settlement_return_multiplier(
                 platform,

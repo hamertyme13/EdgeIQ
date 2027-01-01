@@ -15,6 +15,7 @@ from services.final_stat_candidates import recent_canonical_player_ids
 from services.opportunity_enrichment import attach_opportunity_context
 from utils.entity_normalization import canonical_matchup_key, canonical_person_key
 from utils.stat_normalization import canonical_stat_label, stat_alias_labels
+from utils.time import iso_utc
 
 
 class FinalStatsRepository:
@@ -223,6 +224,7 @@ class FinalStatsRepository:
                     "game": row.game,
                     "game_date": row.game_date,
                     "player": row.player,
+                    "imported_at": iso_utc(row.imported_at),
                     "player_identity_id": getattr(row, "player_identity_id", None),
                 }
         except SQLAlchemyError:

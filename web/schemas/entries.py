@@ -146,6 +146,12 @@ class AiEntryReviewPayload(EntryPayload):
     question: str = "Should I place this entry?"
 
 
+class RevisedPayoutPayload(BaseModel):
+    return_cents: int = Field(strict=True, ge=0, le=100_000_000)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirm: Literal[True]
+
+
 class SettlePayload(BaseModel):
     result: Literal["Win", "Loss", "Push", "DNP"]
     dnp_legs: int = Field(default=0, ge=0)

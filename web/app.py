@@ -61,7 +61,7 @@ from analytics.kelly_probability_validation import capture_power_play_shadow
 from analytics.model_feedback import feedback_adjustment, settled_feedback_entries, with_line_feedback
 from analytics.model_registry import OPPORTUNITY_CHALLENGER_VERSION, PRODUCT_MODEL_VERSION, model_registry
 from analytics.outcome_learning import outcome_comparison
-from analytics.pickem_payouts import payout_analysis, payout_schedule
+from analytics.pickem_payouts import PayoutConfirmationRequired, payout_analysis, payout_schedule
 from analytics.prediction_evidence import deduplicate_outcomes
 from analytics.probabilistic_forecast import MIN_HISTORY_FOR_PAID, forecast_probability_at_line, forecast_prop
 from analytics.projection import auto_projection
@@ -1516,13 +1516,17 @@ def _recheck_entry_results(entries: list[dict], allow_estimates: bool = False) -
             continue
         if entry.get("status") in {"Pending", "Excluded"}:
             settled += 1
-        stored = EntryRepository.settle(
-            entry["id"],
-            evaluation["result"],
-            dnp_legs=evaluation["dnp_legs"],
-            dnp_mode=_settlement_dnp_mode(entry, evaluation),
-            leg_results=evaluation["legs"],
-        )
+        try:
+            stored = EntryRepository.settle(
+                entry["id"], evaluation["result"], dnp_legs=evaluation["dnp_legs"],
+                dnp_mode=_settlement_dnp_mode(entry, evaluation), leg_results=evaluation["legs"],
+            )
+        except PayoutConfirmationRequired as exc:
+            if entry.get("status") in {"Pending", "Excluded"}:
+                settled -= 1
+            reviewed.append({"id": entry["id"], "previous_result": previous, "new_result": previous,
+                             "changed": False, "settled": False, "message": str(exc)})
+            continue
         stored_result = stored.get("result", evaluation["result"]) if isinstance(stored, dict) else evaluation["result"]
         changed = previous != stored_result
         if changed:
@@ -10561,7 +10565,11 @@ def _check_entry_result(entry: dict, allow_estimates: bool, *, finals=None) -> d
         ResearchEvidenceRepository.record_outcome({**entry, "props": evaluation["legs"]})
         return evaluation
     mode = _settlement_dnp_mode(entry, evaluation)
-    EntryRepository.settle(entry["id"], evaluation["result"], dnp_legs=evaluation["dnp_legs"], dnp_mode=mode, leg_results=evaluation["legs"])
+    try:
+        EntryRepository.settle(entry["id"], evaluation["result"], dnp_legs=evaluation["dnp_legs"], dnp_mode=mode, leg_results=evaluation["legs"])
+    except PayoutConfirmationRequired as exc:
+        EntryRepository.store_partial_leg_results(entry["id"], evaluation["legs"])
+        return {**evaluation, "settled": False, "result": "Unknown", "message": str(exc)}
     ResearchEvidenceRepository.record_outcome({**entry, "props": evaluation["legs"]})
     return evaluation
 
@@ -10675,6 +10683,28 @@ def _past_due_verified_standard_loss(entry: dict, legs: list[dict], *, dnp_mode:
     )
 
 
+def _confirm_revised_payout(entry_id: int, payload) -> dict:
+    with named_operation_lock("settlement-refresh") as acquired:
+        if not acquired:
+            raise ValueError("Settlement is running. Refresh Track and try again.")
+        entry = EntryRepository.get_by_id(entry_id)
+        if not entry or entry.get("status") != "Pending":
+            raise ValueError("This card is no longer pending. Refresh Track.")
+        progress = _entry_progress_payload(entry, include_market_detail=False)
+        if progress.get("payout_revision") != payload.revision:
+            raise ValueError("The card or final results changed. Refresh Track before confirming.")
+        legs = [dict(leg, result=leg["status"], source=leg["stat_source"]) for leg in progress["legs"]]
+        settled = EntryRepository.settle(
+            entry_id, "Push", leg_results=legs, revised_return_cents=payload.return_cents,
+            payout_revision=payload.revision,
+        )
+        try:
+            ResearchEvidenceRepository.record_outcome({**entry, "props": legs})
+        except Exception:
+            _log.warning("Could not update research evidence for entry %s", entry_id, exc_info=True)
+        return settled
+
+
 def _entry_progress_payload(entry: dict, include_market_detail: bool = True) -> dict:
     legs = []
     completed = 0
@@ -10686,6 +10716,8 @@ def _entry_progress_payload(entry: dict, include_market_detail: bool = True) -> 
     unconfirmed = audit.get("settlement_identity_unconfirmed", []) if isinstance(audit, dict) else []
     for index, prop in enumerate(entry["props"], start=1):
         final_stat = _usable_final_stat_for_entry(prop, entry)
+        if final_stat is None and prop.get("final_source") == "nba_injury_report":
+            final_stat = _confirmed_final_stat_for_entry(prop, entry)
         actual = final_stat.get("actual") if final_stat else None
         status_value = str(final_stat.get("status") if final_stat else "").strip().lower()
         timeline_status = _leg_timeline_status(prop, actual, status_value, now)
@@ -10694,7 +10726,7 @@ def _entry_progress_payload(entry: dict, include_market_detail: bool = True) -> 
             settlement_note = "Offer and schedule disagree. Confirm the original sportsbook event."
         elif index in unconfirmed and not final_stat:
             settlement_note = "Needs matchup confirmation. No exact sportsbook offer was verified."
-        settlement_sla = _leg_settlement_sla(prop, actual, now)
+        settlement_sla = _leg_settlement_sla(prop, actual, now, final_status=status_value)
         if status_value == "dnp":
             status = "DNP"
             projected = "Push"
@@ -10730,14 +10762,16 @@ def _entry_progress_payload(entry: dict, include_market_detail: bool = True) -> 
             "actual": actual,
             "status": status,
             "timeline_status": timeline_status,
+            "stat_updated_at": (final_stat or {}).get("imported_at", ""),
+            "stat_source": (final_stat or {}).get("source", ""),
             "timeline_label": _leg_timeline_label(timeline_status),
             "settlement_note": settlement_note,
-            "settlement_sla": settlement_sla,
+            "settlement_sla": settlement_sla if timeline_status != "live" else {"status": "live", "overdue": False},
             "final_status": status_value or ("played" if actual is not None else "pending"),
             "projected_status": projected,
             "progress_text": _leg_progress_text({**prop, "status": status, "timeline_status": timeline_status}, actual),
             "progress_percent": _leg_progress_percent(prop, actual),
-            "progress_label": _leg_progress_label(prop, actual),
+            "progress_label": _leg_progress_label({**prop, "timeline_status": timeline_status}, actual),
             "projection_progress_percent": _leg_projection_progress_percent(prop),
             "stat_bubble": _leg_stat_bubble({**prop, "timeline_status": timeline_status}, actual),
             "stat_bubble_position": _leg_stat_bubble_position(prop, actual),
@@ -10747,6 +10781,28 @@ def _entry_progress_payload(entry: dict, include_market_detail: bool = True) -> 
         })
 
     live_result = _entry_result_from_leg_statuses([leg["status"] for leg in legs])
+    tracker_status = _entry_tracker_status(legs)
+    payout_revision = ""
+    if legs and completed == len(legs) and any(leg["status"] in {"DNP", "Push"} for leg in legs):
+        try:
+            live_result, _ = EntryRepository._settlement_profit(
+                live_result, entry.get("wager") or 0, entry.get("multiplier") or 1, len(legs),
+                platform=entry["platform"], payout_type=entry.get("payout_type", "standard"),
+                leg_results=[dict(leg, result=leg["status"]) for leg in legs],
+            )
+            tracker_status = live_result
+        except PayoutConfirmationRequired as exc:
+            tracker_status = "Payout needs confirmation"
+            live_result = "Pending"
+            if (entry.get("entry_mode") == "real" and entry.get("wager", 0) > 0
+                    and all(leg["stat_source"] not in {"", "unmatched", "projection_estimate", "file",
+                                                      "manual", "integrity_quarantine"} for leg in legs)):
+                payout_revision = EntryRepository.payout_revision(
+                    entry, [dict(leg, result=leg["status"]) for leg in legs],
+                )
+            for leg in legs:
+                if leg["status"] in {"DNP", "Push"}:
+                    leg["settlement_note"] = str(exc)
     if completed == len(legs) and legs:
         projected_result = live_result
     else:
@@ -10757,6 +10813,7 @@ def _entry_progress_payload(entry: dict, include_market_detail: bool = True) -> 
     return {
         "id": entry["id"],
         "platform": entry["platform"],
+        "entry_mode": entry.get("entry_mode", "real"),
         "wager": entry.get("wager", 0.0),
         "multiplier": entry.get("multiplier", 1.0),
         "potential_payout": entry.get("potential_payout", 0.0),
@@ -10767,7 +10824,8 @@ def _entry_progress_payload(entry: dict, include_market_detail: bool = True) -> 
         "completed_legs": completed,
         "total_legs": len(legs),
         "source": source,
-        "tracker_status": _entry_tracker_status(legs),
+        "tracker_status": tracker_status,
+        "payout_revision": payout_revision,
         "live_result": live_result,
         "projected_result": projected_result,
         "projected_wins": projected_wins,
@@ -11120,10 +11178,16 @@ def _sport_final_pending_hours(sport: object) -> float:
     return 4.0
 
 
-def _leg_settlement_sla(prop: dict, actual: float | None, now: datetime) -> dict:
+def _leg_settlement_sla(
+    prop: dict, actual: float | None, now: datetime, *, final_status: str | None = None,
+) -> dict:
     start_time = _parse_game_time(prop.get("game_time", ""))
     threshold = _sport_final_pending_hours(prop.get("sport", "")) + 2.0
-    if actual is not None:
+    confirmed_dnp = final_status == "dnp" or (
+        final_status is None and prop.get("final_status") == "dnp" and prop.get("final_result") == "DNP"
+        and prop.get("final_source") not in {None, "", "unmatched", "projection_estimate", "integrity_quarantine"}
+    )
+    if actual is not None or confirmed_dnp:
         return {"status": "settled", "overdue": False, "threshold_hours": threshold}
     if start_time is None:
         return {
@@ -11165,7 +11229,8 @@ def _leg_progress_text(prop: dict, actual: float | None) -> str:
         if projection is None:
             return f"{status_text} vs line {float(prop['line']):g}"
         return f"{status_text} · Projection {float(projection):g}"
-    return f"Live {actual:g} / {float(prop['line']):g}"
+    label = "Final" if prop.get("timeline_status") == "final" else "Live"
+    return f"{label} {actual:g} / {float(prop['line']):g}"
 
 
 def _leg_progress_percent(prop: dict, actual: float | None) -> float:
@@ -11178,7 +11243,8 @@ def _leg_progress_percent(prop: dict, actual: float | None) -> float:
 def _leg_progress_label(prop: dict, actual: float | None) -> str:
     if actual is None:
         return f"Waiting for live stat data / {float(prop.get('line') or 0):g}"
-    return f"Live {float(actual):g} / {float(prop.get('line') or 0):g}"
+    label = "Final" if prop.get("timeline_status") == "final" else "Live"
+    return f"{label} {float(actual):g} / {float(prop.get('line') or 0):g}"
 
 
 def _leg_projection_progress_percent(prop: dict) -> float:
@@ -15364,6 +15430,7 @@ configure_settlement_router(
             _dnp_mode(),
             lambda: get_dashboard(),
         ),
+        confirm_revised_payout=_confirm_revised_payout,
         auto_check=lambda allow_estimates, refresh_providers: _auto_check_pending_entries(
             allow_estimates,
             refresh_providers=refresh_providers,

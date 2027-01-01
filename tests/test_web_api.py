@@ -7049,6 +7049,28 @@ def test_entry_progress_payload_reports_leg_status_from_final_stats(monkeypatch)
     assert body["legs"][0]["status"] == "Win"
     assert body["legs"][0]["progress_percent"] == 100.0
     assert body["legs"][0]["stat_bubble"] == "24 / 20.5"
+    assert body["legs"][0]["progress_text"] == "Final 24 / 20.5"
+    assert body["legs"][0]["progress_label"] == "Final 24 / 20.5"
+
+
+def test_entry_progress_shows_retry_only_for_unfinished_legs(monkeypatch):
+    props = [{"entry_prop_id": i, "player": str(i), "sport": "NBA", "stat": "Points",
+              "game_time": "2025-01-01T00:00:00Z", "line": 10.5} for i in (1, 2)]
+    entry = {"id": 9, "platform": "PrizePicks", "average_confidence": 50, "average_edge": 0, "props": props}
+    monkeypatch.setattr(web_app.EntryRepository, "pending", lambda: [entry])
+    monkeypatch.setattr(web_app, "_usable_final_stat_for_entry", lambda prop, entry: (
+        {"actual": 12, "status": "played", "imported_at": "2025-01-02T00:00:00Z"}
+        if prop["entry_prop_id"] == 1 else None))
+    attempt = {"attempted_at": "2025-01-02T01:00:00Z", "status": "waiting", "retry_state": {"active": True},
+               "blocking_reason": "Player not found", "next_retry_at": "2025-01-02T02:00:00Z"}
+    monkeypatch.setattr(web_app.SettlementAuditRepository, "latest_by_entry_ids",
+                        lambda ids: {9: {1: attempt, 2: attempt}})
+    final, pending = entry_progress(market_detail=False)["entries"][0]["legs"]
+    assert final["stat_updated_at"] == "2025-01-02T00:00:00Z"
+    assert not final.get("next_retry_at")
+    assert pending["last_checked_at"] == attempt["attempted_at"]
+    assert pending["next_retry_at"] == attempt["next_retry_at"]
+    assert pending["settlement_note"] == "Player not found"
 
 
 def test_entry_progress_ignores_stale_final_stats_before_placed_date(monkeypatch):
